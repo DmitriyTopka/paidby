@@ -192,15 +192,26 @@ async function independentSpending(ledger: Ledger, subject: string, payer: strin
   const subjectPaid = new Set<string>();
   if (subjectCreated) {
     const sp = await ledger.debits(subject, subjectCreated, before, opt.fundingLimit);
+    if (sp.truncated) {
+      return { id: "C3", status: "unknown", reason: "the subject's own payment history is too long to rule out that it paid the payer's other recipients", evidence: [] };
+    }
     for (const t of sp.txs) if (senders(t).includes(subject)) for (const r of receivers(t)) subjectPaid.add(r);
+  }
+  if (spent.truncated) {
+    return { id: "C3", status: "unknown", reason: `spending history of payer ${payer} is too long to read fully`, evidence: [hashscanAccount(payer)] };
   }
   const recipients = new Map<string, Tx>();
   for (const t of spent.txs) {
     if (tsCmp(t.consensus, before) >= 0 || !senders(t).includes(payer)) continue;
+    // Count only value the payer itself put in: its own HBAR debit must cover the threshold for each
+    // recipient counted from this transaction, so someone else's money cannot make it look independent.
+    let budget = -(t.transfers.find((x) => x.account === payer)?.amount ?? 0);
     for (const x of t.transfers) {
       if (x.amount < opt.independentMinTinybars || isSystem(x.account)) continue;
-      if (x.account === payer || x.account === subject || subjectPaid.has(x.account)) continue;
-      if (!recipients.has(x.account)) recipients.set(x.account, t);
+      if (x.account === payer || x.account === subject || subjectPaid.has(x.account) || recipients.has(x.account)) continue;
+      if (budget < opt.independentMinTinybars) break;
+      budget -= opt.independentMinTinybars;
+      recipients.set(x.account, t);
     }
   }
   if (recipients.size >= opt.independentRecipients) {

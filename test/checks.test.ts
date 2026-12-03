@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PrivateKey } from "@hiero-ledger/sdk";
 import { consentMessage, DEFAULT_OPTIONS, verifyRevenue, type CheckOptions, type VerifyInput } from "../src/checks.js";
-import { BudgetExceeded } from "../src/ledger.js";
+import { BudgetExceeded, fromMirror } from "../src/ledger.js";
 import { FakeLedger } from "./fake-ledger.js";
 
 const FAUCET = "0.0.2";
@@ -249,4 +249,34 @@ test("the same payment written two ways counts once", async () => {
   assert.equal(r.verdict, "verified");
   assert.equal(r.payments.length, 1);
   assert.equal(r.verifiedTinybars, HBAR / 10);
+});
+
+test("independent spending counts only the payer's own money", async () => {
+  const { l, opt, sign } = world();
+  const sock = "0.0.6200";
+  l.pay(FAUCET, sock, HBAR, 140);
+  // One transfer pays two recipients 0.2 HBAR each, but the sock puts in only 0.01 HBAR; a stranger pays the rest.
+  l.txs.push({
+    id: "0.0.6200-150-000000777", consensus: "150.000000777", result: "SUCCESS", name: "CRYPTOTRANSFER",
+    transfers: [{ account: sock, amount: -HBAR / 100 }, { account: "0.0.6201", amount: -(HBAR * 2) / 5 + HBAR / 100 }, { account: "0.0.8010", amount: HBAR / 5 }, { account: "0.0.8011", amount: HBAR / 5 }],
+    tokenTransfers: [], feePayer: sock, fee: 0,
+  });
+  const p = l.pay(sock, SUBJECT, HBAR / 10, 200);
+  assert.equal((await verifyRevenue(l, sign([p]), opt)).verdict, "unverified");
+});
+
+test("a cut-off spending history is unknown, not independent", async () => {
+  const { l, opt, sign } = world();
+  const p = l.pay(STRANGER, SUBJECT, HBAR / 10, 200);
+  const r = await verifyRevenue(l, sign([p]), { ...opt, fundingLimit: 2 }); // stranger made 2 payments + more history
+  assert.notEqual(r.verdict, "verified");
+});
+
+test("NFT transfers from the mirror node count as value", () => {
+  const tx = fromMirror({
+    transaction_id: "0.0.5001-150-000000001", consensus_timestamp: "150.000000001", result: "SUCCESS", name: "CRYPTOTRANSFER",
+    transfers: [{ account: "0.0.5001", amount: -1000 }, { account: "0.0.3", amount: 1000 }], charged_tx_fee: 1000,
+    nft_transfers: [{ token_id: "0.0.900", sender_account_id: "0.0.5001", receiver_account_id: "0.0.6001", serial_number: 7 }],
+  });
+  assert.deepEqual(tx.tokenTransfers.map((t) => [t.account, t.amount]), [["0.0.5001", -1], ["0.0.6001", 1]]);
 });

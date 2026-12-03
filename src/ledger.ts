@@ -25,6 +25,9 @@ export interface Ledger {
 }
 
 /** "0.0.5@1700000000.123" and "0.0.5-1700000000-123" both become the mirror form "0.0.5-1700000000-000000123". */
+/** Maps one mirror node record; exported for tests. */
+export function fromMirror(t: MirrorTx): Tx { return toTx(t); }
+
 export function mirrorTxId(id: string): string {
   const m = id.trim().match(/^(\d+\.\d+\.\d+)[@-](\d+)[.-](\d+)$/);
   if (!m) throw new Error(`not a Hedera transaction id: ${id}`);
@@ -41,15 +44,23 @@ export function tsCmp(a: string, b: string): number {
   return x === y ? 0 : x < y ? -1 : 1;
 }
 
-interface MirrorTx {
+export interface MirrorTx {
   transaction_id: string; consensus_timestamp: string; result: string; name: string; transfers?: Transfer[]; charged_tx_fee?: number;
   token_transfers?: { token_id: string; account: string; amount: number }[];
+  nft_transfers?: { token_id: string; sender_account_id: string | null; receiver_account_id: string | null; serial_number: number }[];
 }
 
 function toTx(t: MirrorTx): Tx {
   return {
     id: t.transaction_id, consensus: t.consensus_timestamp, result: t.result, name: t.name, transfers: t.transfers ?? [],
-    tokenTransfers: (t.token_transfers ?? []).map((x) => ({ token: x.token_id, account: x.account, amount: x.amount })),
+    tokenTransfers: [
+      ...(t.token_transfers ?? []).map((x) => ({ token: x.token_id, account: x.account, amount: x.amount })),
+      // An NFT moving between accounts is value too: one unit out of the sender, one into the receiver.
+      ...(t.nft_transfers ?? []).flatMap((x) => [
+        ...(x.sender_account_id ? [{ token: `${x.token_id}/${x.serial_number}`, account: x.sender_account_id, amount: -1 }] : []),
+        ...(x.receiver_account_id ? [{ token: `${x.token_id}/${x.serial_number}`, account: x.receiver_account_id, amount: 1 }] : []),
+      ]),
+    ],
     feePayer: t.transaction_id.split("-")[0], fee: t.charged_tx_fee ?? 0,
   };
 }
