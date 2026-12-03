@@ -5,6 +5,7 @@ import { x402ResourceServer, HTTPFacilitatorClient } from "@x402/core/server";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import { FACILITATOR, FEE_TINYBARS, NETWORK, PORT, loadAddress } from "./config.js";
 import { accountIdByEvm } from "./mirror.js";
+import { ReplayGuard } from "./replay.js";
 
 const paidbyAccount = await accountIdByEvm(loadAddress("service"));
 
@@ -14,9 +15,13 @@ x402.register("hedera:*", new ExactHederaScheme());
 const app = express();
 app.use(express.json());
 
+const replay = new ReplayGuard(process.env.PAIDBY_REPLAY_FILE ?? "data/used-payments.txt");
+
 app.get("/health", (_req, res) => {
   res.json({ ok: true, service: "paidby", account: paidbyAccount, network: NETWORK, feeTinybars: FEE_TINYBARS });
 });
+
+app.post("/verify", replay.middleware());
 
 app.use(
   paymentMiddleware(
