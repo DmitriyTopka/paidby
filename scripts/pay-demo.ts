@@ -8,7 +8,7 @@ import { FEE_TINYBARS, NETWORK, PORT, loadKey } from "../src/config.js";
 import { accountIdByEvm, mirrorGet } from "../src/mirror.js";
 
 const url = process.env.PAIDBY_URL ?? `http://localhost:${PORT}/verify`;
-const k = loadKey("payer");
+const k = loadKey("demo-subject");
 const subject = await accountIdByEvm(k.evm);
 
 const signer = createClientHederaSigner(subject, PrivateKey.fromStringECDSA(k.key), { network: NETWORK });

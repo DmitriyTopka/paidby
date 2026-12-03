@@ -3,10 +3,10 @@ import express from "express";
 import { paymentMiddleware } from "@x402/express";
 import { x402ResourceServer, HTTPFacilitatorClient } from "@x402/core/server";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
-import { FACILITATOR, FEE_TINYBARS, NETWORK, PORT, loadKey } from "./config.js";
+import { FACILITATOR, FEE_TINYBARS, NETWORK, PORT, loadAddress } from "./config.js";
 import { accountIdByEvm } from "./mirror.js";
 
-const paidbyAccount = await accountIdByEvm(loadKey("seller").evm);
+const paidbyAccount = await accountIdByEvm(loadAddress("service"));
 
 const x402 = new x402ResourceServer(new HTTPFacilitatorClient({ url: FACILITATOR }));
 x402.register("hedera:*", new ExactHederaScheme());
