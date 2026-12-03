@@ -1,43 +1,50 @@
-// One payment signature buys one verification. A repeated signature is refused before any work runs,
-// so checks and later side effects (HCS receipts, ENS records) never run twice for one fee.
-import crypto from "node:crypto";
+// One payment buys one verification. The key is the Hedera transaction id inside the signed payment,
+// not the raw header, so re-encoding the same payment cannot get past it. The claim is made inside the
+// /verify handler, which x402 runs only after it has verified the payment, so junk headers never reach the
+// store. A repeat gets 409; because that is >= 400, x402 cancels the duplicate's settlement.
 import fs from "node:fs";
 import path from "node:path";
-import type { RequestHandler } from "express";
+import { decodePaymentSignatureHeader } from "@x402/core/http";
+import { Transaction } from "@hiero-ledger/sdk";
+
+/** Transaction id of the Hedera transfer inside an x402 payment header, or null if it is not one. */
+export function paymentKey(header: string): string | null {
+  try {
+    const p = decodePaymentSignatureHeader(header) as { payload?: { transaction?: unknown } };
+    const b64 = p.payload?.transaction;
+    if (typeof b64 !== "string" || b64 === "") return null;
+    const id = Transaction.fromBytes(Buffer.from(b64, "base64")).transactionId;
+    return id ? id.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 export class ReplayGuard {
-  private seen = new Set<string>();
+  // key -> time claimed. Hedera transactions expire within minutes, so a day of memory is plenty.
+  private seen = new Map<string, number>();
 
-  constructor(private file?: string) {
+  constructor(private file?: string, private ttlMs = DAY_MS) {
     if (file && fs.existsSync(file)) {
-      for (const line of fs.readFileSync(file, "utf8").split("\n")) if (line) this.seen.add(line.trim());
+      const now = Date.now();
+      for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+        const [key, at] = line.trim().split(" ");
+        if (key && now - Number(at) < ttlMs) this.seen.set(key, Number(at));
+      }
     }
   }
 
-  static digest(header: string): string {
-    return crypto.createHash("sha256").update(header).digest("hex");
-  }
-
-  /** Returns true the first time a header is seen, false on every repeat. */
-  claim(header: string): boolean {
-    const d = ReplayGuard.digest(header);
-    if (this.seen.has(d)) return false;
-    this.seen.add(d);
+  /** True the first time a key is claimed, false on every repeat within the ttl. */
+  claim(key: string, now = Date.now()): boolean {
+    for (const [k, at] of this.seen) if (now - at >= this.ttlMs) this.seen.delete(k);
+    if (this.seen.has(key)) return false;
+    this.seen.set(key, now);
     if (this.file) {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.appendFileSync(this.file, d + "\n");
+      fs.promises.appendFile(this.file, `${key} ${now}\n`).catch(() => {});
     }
     return true;
-  }
-
-  middleware(): RequestHandler {
-    return (req, res, next) => {
-      const header = req.header("payment-signature") ?? req.header("x-payment");
-      if (header && !this.claim(header)) {
-        res.status(409).json({ error: "this payment was already used; sign a new one" });
-        return;
-      }
-      next();
-    };
   }
 }

@@ -5,7 +5,7 @@ import { x402ResourceServer, HTTPFacilitatorClient } from "@x402/core/server";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import { FACILITATOR, FEE_TINYBARS, NETWORK, PORT, loadAddress } from "./config.js";
 import { accountIdByEvm } from "./mirror.js";
-import { ReplayGuard } from "./replay.js";
+import { ReplayGuard, paymentKey } from "./replay.js";
 
 const paidbyAccount = await accountIdByEvm(loadAddress("service"));
 
@@ -20,8 +20,6 @@ const replay = new ReplayGuard(process.env.PAIDBY_REPLAY_FILE ?? "data/used-paym
 app.get("/health", (_req, res) => {
   res.json({ ok: true, service: "paidby", account: paidbyAccount, network: NETWORK, feeTinybars: FEE_TINYBARS });
 });
-
-app.post("/verify", replay.middleware());
 
 app.use(
   paymentMiddleware(
@@ -43,6 +41,16 @@ app.use(
 interface VerifyRequest { subject?: string; payments?: string[]; project?: string; signature?: string }
 
 app.post("/verify", (req, res) => {
+  // x402 has verified the payment before this handler runs; claim it so it buys only one verification.
+  const key = paymentKey(req.header("payment-signature") ?? req.header("x-payment") ?? "");
+  if (!key) {
+    res.status(400).json({ error: "payment is not a Hedera transfer" });
+    return;
+  }
+  if (!replay.claim(key)) {
+    res.status(409).json({ error: "this payment was already used; sign a new one" });
+    return;
+  }
   const body = (req.body ?? {}) as VerifyRequest;
   if (!body.subject || !Array.isArray(body.payments) || body.payments.length === 0) {
     res.status(400).json({ error: "subject and a non-empty payments list are required" });
