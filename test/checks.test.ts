@@ -124,3 +124,15 @@ test("unverified: payer history too long to walk is not a pass", async () => {
   assert.equal(r.verdict, "unverified");
   assert.equal(r.verifiedTinybars, 0);
 });
+
+test("the same payment written two ways counts once", async () => {
+  const { l, opt, sign } = world();
+  const p = l.pay(STRANGER, SUBJECT, 10_000_000, 200, { feePayer: FACILITATOR }); // 0.0.X@200.000000123
+  const [acc, rest] = p.split("@");
+  const [sec, nanos] = rest.split(".");
+  const other = `${acc}-${sec}-${String(Number(nanos))}`; // same id, dash form, nanos without padding
+  const r = await verifyRevenue(l, sign([p, other]), opt);
+  assert.equal(r.verdict, "verified");
+  assert.equal(r.payments.length, 1);
+  assert.equal(r.verifiedTinybars, 10_000_000);
+});

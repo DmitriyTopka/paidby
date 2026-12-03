@@ -171,8 +171,22 @@ async function checkPayment(ledger: Ledger, input: VerifyInput, payment: string,
 /** Runs every check and folds them into one verdict, following the rules in specs/SPEC.md. */
 export async function verifyRevenue(ledger: Ledger, input: VerifyInput, opt: CheckOptions): Promise<Report> {
   const signature = await checkSignature(ledger, input);
+  // Deduplicate on the canonical id, then on the consensus record, so one payment can never count twice.
+  const unique = new Map<string, string>();
+  for (const p of input.payments) {
+    let canon = p;
+    try { canon = mirrorTxId(p); } catch { /* left as is; C1 reports it */ }
+    if (!unique.has(canon)) unique.set(canon, p);
+  }
   const payments: PaymentResult[] = [];
-  for (const p of [...new Set(input.payments)]) payments.push(await checkPayment(ledger, input, p, opt));
+  const seenConsensus = new Set<string>();
+  for (const p of unique.values()) {
+    const r = await checkPayment(ledger, input, p, opt);
+    const at = r.checks[0]?.evidence[0];
+    if (at && seenConsensus.has(at)) continue;
+    if (at) seenConsensus.add(at);
+    payments.push(r);
+  }
 
   const all = [signature, ...payments.flatMap((p) => p.checks)];
   const passed = payments.filter((p) => p.checks.length === 5 && p.checks.every((c) => c.status === "pass"));
