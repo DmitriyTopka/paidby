@@ -1,5 +1,6 @@
 // Subject-agent side: calls POST /verify, gets 402, pays over x402, checks the settlement on the mirror node.
 // Usage: npm run pay-demo -- <payment tx id> [more tx ids]
+//   REPLAY_CHECK=1 also resends the same signed payment and expects 409.
 //   tx id format: 0.0.<payer>@<seconds>.<nanos>, an incoming payment the subject wants verified.
 import { x402Client } from "@x402/core/client";
 import { wrapFetchWithPayment, decodePaymentResponseHeader } from "@x402/fetch";
@@ -8,6 +9,7 @@ import { ExactHederaScheme } from "@x402/hedera/exact/client";
 import { PrivateKey } from "@hiero-ledger/sdk";
 import { NETWORK, PORT, loadKey } from "../src/config.js";
 import { accountIdByEvm, mirrorGet } from "../src/mirror.js";
+import { consentMessage } from "../src/checks.js";
 
 // Hard cap the demo client will ever pay for one call: 0.2 HBAR. Not tied to the server's price on purpose.
 const MAX_TINYBARS = "20000000";
@@ -31,13 +33,23 @@ const client = x402Client.fromConfig({
   spendControls: { allowedAssets: [{ network: NETWORK, asset: "0.0.0", maxAmountPerPayment: MAX_TINYBARS }] },
 });
 
-const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ subject, payments, project }) };
+// Check C5: the subject signs the consent text with its own account key.
+const privateKey = PrivateKey.fromStringECDSA(k.key);
+const signature = Buffer.from(privateKey.sign(Buffer.from(consentMessage({ subject, payments, project }), "utf8"))).toString("hex");
+const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ subject, payments, project, signature }) };
 
 const unpaid = await fetch(url, init);
 console.log("without payment:", unpaid.status);
 if (unpaid.status !== 402) fail(`expected 402 without payment, got ${unpaid.status}`);
 
-const paid = await wrapFetchWithPayment(fetch, client)(url, init);
+// Remember the signed payment header so REPLAY_CHECK can send it again.
+let paymentHeader: string | null = null;
+const recordingFetch: typeof fetch = async (input, reqInit) => {
+  const h = new Headers(reqInit?.headers ?? (input instanceof Request ? input.headers : undefined));
+  paymentHeader = h.get("payment-signature") ?? paymentHeader;
+  return fetch(input, reqInit);
+};
+const paid = await wrapFetchWithPayment(recordingFetch, client)(url, init);
 const text = await paid.text();
 console.log("with payment:", paid.status, text);
 if (paid.status !== 200) fail(`expected 200 after payment, got ${paid.status}`);
@@ -47,6 +59,13 @@ if (!h) fail("no settlement header in the response");
 const s = decodePaymentResponseHeader(h) as { transaction: string; payer: string; success: boolean };
 console.log("settlement:", JSON.stringify(s));
 if (!s.success) fail("facilitator reported success=false");
+
+if (process.env.REPLAY_CHECK) {
+  if (!paymentHeader) fail("did not capture the payment header");
+  const again = await fetch(url, { ...init, headers: { ...init.headers, "payment-signature": paymentHeader } });
+  console.log("same payment again:", again.status, await again.text());
+  if (again.status !== 409) fail(`expected 409 for a reused payment, got ${again.status}`);
+}
 
 // Mirror node needs a few seconds; tx id 0.0.X@sec.nanos becomes 0.0.X-sec-nanos.
 const mirrorId = s.transaction.replace("@", "-").replace(/\.(\d+)$/, "-$1");
