@@ -6,36 +6,47 @@ Built during ETHGlobal Agentic Markets (from 03.12.2026 19:00 Kyiv). The spec is
 
 ## Works now / by 06.12
 
-- **Now:** `POST /verify` is a paid endpoint (0.1 HBAR over x402, settled by Blocky402 on Hedera testnet). After payment it runs checks C1-C6 on the mirror node and returns a verdict: `verified`, `unverified` or `rejected`, with a reason and HashScan links for every check. One payment buys one verification; a reused payment gets `409` and is not charged.
+- **Now:** `POST /verify` is a paid endpoint (0.1 HBAR over x402, settled by Blocky402 on Hedera testnet). After payment it runs checks C1-C6 on the mirror node and returns a verdict, `verified`, `unverified` or `rejected`, with a reason for every check and HashScan links where a check found something to point at. One payment buys one verification; a reused payment gets `409` and is not charged.
 - **By 06.12:** receipts and PaidBy's own books in HCS, `name.paidby.eth` on Sepolia, a live page.
 
 | Check | Fails when |
 |---|---|
-| C1 payment exists | not found, not successful, or no HBAR to the subject |
-| C2 payer is not the subject | the only sender is the subject, or there is no outside sender |
-| C3 payer not funded by the subject | the subject sent money into the payer's funding, 1 or 2 hops back |
-| C4 no round trip | after the payment, money from the subject reaches the payer, directly or through one account, within 30 days |
+| C1 payment exists | not successful, or no HBAR to the subject (not on the mirror node yet: unknown) |
+| C2 payer is not the subject | the subject is one of the senders, or the money came only from system accounts |
+| C3 payer not funded by the subject | value (HBAR or HTS tokens) from the subject reached a payer 1 or 2 hops back, or payer and subject share a public key |
+| C4 no round trip | within 30 days after the payment, value from the subject reaches a payer, directly or through one account |
 | C5 signed consent | the request is not signed by the subject's account key |
-| C6 not our own accounts | the payer or the subject belongs to PaidBy |
+| C6 not our own accounts | the subject or a payer belongs to PaidBy |
 
-Faucet and other system accounts (0.0.1-0.0.1000) are neutral. A history too long to walk gives `unknown`, never `pass`.
+Every sender of a payment is a payer and is checked. `verified` needs every check to pass for at least one payment and nothing to fail anywhere; one bad payment makes the whole claim `rejected`.
 
-## Proof you can check without our code
+**A wallet from the faucet is not a customer.** Anyone can make one in a minute and pay themselves. A payer funded only by the faucet (or other system accounts) must have paid at least two other accounts 0.1 HBAR or more each, with its own money, not the subject and not anyone the subject paid. Otherwise the answer is `unverified`.
 
-- PaidBy's Hedera testnet account: [0.0.11553311](https://hashscan.io/testnet/account/0.0.11553311)
-- A paid `/verify` call, 03.12.2026 21:58 Kyiv: [HashScan](https://hashscan.io/testnet/transaction/1796327901.507221063). Transfers: 0.0.11553308 pays 0.1 HBAR to 0.0.11553311; Blocky402's account 0.0.7162784 pays the network fee.
-- Same on the mirror node: `https://testnet.mirrornode.hedera.com/api/v1/transactions/0.0.7162784-1796327893-167460070`
+**Fresh payments are provisional.** Money can still go back within 30 days, so a `verified` answer carries `provisionalUntil`. Run `/verify` again after that date for the final answer.
 
 ## A real rejection you can check
 
-On 21.11 our demo agent 0.0.11553308 funded account 0.0.11553311 ([HashScan](https://hashscan.io/testnet/transaction/1795253105.553477268)). On 03.12 that account paid the agent 0.01 HBAR ([HashScan](https://hashscan.io/testnet/transaction/1796328618.736791627)). Asked to verify that payment, PaidBy answers `rejected`: C3 fails (the payer was funded by the subject, 1 hop) and C6 fails (both accounts are ours). The fee for that check: [HashScan](https://hashscan.io/testnet/transaction/1796328696.670644997).
+On 21.11, during our one pre-start test, our demo agent 0.0.11553308 funded account 0.0.11553311 ([HashScan](https://hashscan.io/testnet/transaction/1795253105.553477268)). On 03.12 that account paid the agent 0.01 HBAR ([HashScan](https://hashscan.io/testnet/transaction/1796328618.736791627)). Asked to verify that payment, PaidBy answers `rejected`:
+
+- C3 fails: the payer was funded by the subject, 1 hop back.
+- C4 fails: after the payment the subject sent money back to the payer. Here that money is the 0.1 HBAR fee for an earlier check, because 0.0.11553311 is PaidBy's own account.
+- C6 fails: both accounts are ours.
+
+Each failing check links the transaction it found. The fee for that check: [HashScan](https://hashscan.io/testnet/transaction/1796329592.230093688).
 
 ## Flow
 
-1. The subject agent signs a consent text (`POST /consent` shows it) and sends `POST /verify` with its account, the payment ids, its project link and the signature.
-2. PaidBy checks the input first; bad input gets `400` and costs nothing.
-3. PaidBy answers `402 Payment Required` with the price in HBAR (x402 v2, `hedera:testnet`). The client signs the payment; Blocky402 settles it and pays the network fee.
-4. PaidBy runs C1-C6 on the mirror node and answers `200` with the verdict.
+1. The subject agent asks `POST /consent` for the exact text to sign, signs it with its account key, and sends `POST /verify` with its account, the payment ids, its project link and the signature.
+2. Without a payment PaidBy answers `402 Payment Required` with the price in HBAR (x402 v2, `hedera:testnet`). The client signs the payment and sends the request again.
+3. PaidBy checks the input. Bad input gets `400`, and because the answer is an error, x402 cancels the settlement: nothing is charged.
+4. PaidBy runs C1-C6 on the mirror node and answers `200` with the verdict; Blocky402 settles the fee and pays the network fee. If the mirror node is down the answer is `502`, nothing is charged, and the same request can be retried.
+
+## Known limits
+
+- A team can still fake revenue with more effort: launder through more than 2 hops, wait out the 30-day window, make several faucet wallets that pay each other first, or settle with a friend off-chain. PaidBy makes faking cost more and leaves a public trail; it does not make it impossible.
+- Very active accounts (more than 100 transactions in the walked range, or more than 10 counterparties per hop) get `unknown` rather than a guess.
+- Only accounts with a single ECDSA or ED25519 key can sign the consent; others get `unknown` for C5.
+- Testnet only.
 
 ## Run it yourself
 
