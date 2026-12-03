@@ -42,3 +42,8 @@ export function loadKey(name: KeyName): KeyFile {
 export function loadAddress(name: KeyName): string {
   return loadKey(name).evm;
 }
+
+/** Addresses of PaidBy's own key files that exist on this machine (the service and the demo subject). */
+export function ownAccountAddresses(): string[] {
+  return (Object.keys(KEY_FILES) as KeyName[]).filter((n) => fs.existsSync(KEY_FILES[n])).map((n) => loadAddress(n));
+}
