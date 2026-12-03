@@ -2,19 +2,24 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PrivateKey } from "@hiero-ledger/sdk";
 import { consentMessage, DEFAULT_OPTIONS, verifyRevenue, type CheckOptions, type VerifyInput } from "../src/checks.js";
+import { BudgetExceeded } from "../src/ledger.js";
 import { FakeLedger } from "./fake-ledger.js";
 
 const FAUCET = "0.0.2";
 const SUBJECT = "0.0.5001";
 const STRANGER = "0.0.6001";
 const FACILITATOR = "0.0.7162784";
+const HBAR = 100_000_000;
 
+/** A world where STRANGER is a real customer: faucet-funded, but it has paid two other sellers on its own. */
 function world() {
   const l = new FakeLedger();
   const key = PrivateKey.generateECDSA();
   l.keys.set(SUBJECT, { type: "ECDSA_SECP256K1", key: key.publicKey.toStringRaw() });
-  l.pay(FAUCET, SUBJECT, 1_000_000_000, 100);
-  l.pay(FAUCET, STRANGER, 1_000_000_000, 110);
+  l.pay(FAUCET, SUBJECT, 10 * HBAR, 100);
+  l.pay(FAUCET, STRANGER, 10 * HBAR, 110);
+  l.pay(STRANGER, "0.0.8001", HBAR / 5, 120);
+  l.pay(STRANGER, "0.0.8002", HBAR / 5, 130);
   const opt: CheckOptions = { ...DEFAULT_OPTIONS, ownAccounts: new Set(["0.0.9999"]), now: "2000000000.0" };
   const sign = (payments: string[], project = "https://example.org/p") => {
     const base = { subject: SUBJECT, payments, project };
@@ -23,34 +28,76 @@ function world() {
   return { l, opt, sign, key };
 }
 
-const status = (r: Awaited<ReturnType<typeof verifyRevenue>>, id: string) =>
-  r.payments[0].checks.find((c) => c.id === id)?.status;
+type R = Awaited<ReturnType<typeof verifyRevenue>>;
+const check = (r: R, id: string, i = 0) => r.payments[i].checks.find((c) => c.id === id);
+const status = (r: R, id: string, i = 0) => check(r, id, i)?.status;
 
-test("verified: a faucet-funded stranger pays the subject over x402", async () => {
+test("verified: a stranger with its own spending pays the subject over x402", async () => {
   const { l, opt, sign } = world();
-  const p = l.pay(STRANGER, SUBJECT, 10_000_000, 200, { feePayer: FACILITATOR });
+  const p = l.pay(STRANGER, SUBJECT, HBAR / 10, 200, { feePayer: FACILITATOR });
   const r = await verifyRevenue(l, sign([p]), opt);
   assert.equal(r.verdict, "verified");
-  assert.equal(r.verifiedTinybars, 10_000_000);
-  assert.equal(r.payments[0].payer, STRANGER, "the facilitator paying the fee is not the payer");
+  assert.equal(r.verifiedTinybars, HBAR / 10);
+  assert.deepEqual(r.payments[0].payers, [STRANGER], "the facilitator paying the fee is not a payer");
+  assert.equal(r.provisionalUntil, null, "the 30-day window closed long ago in this world");
 });
 
-test("C1 fails: payment not found, failed, or not to the subject", async () => {
+test("verified inside the round-trip window is marked provisional with a date", async () => {
   const { l, opt, sign } = world();
-  assert.equal(status(await verifyRevenue(l, sign(["0.0.1@1.1"]), opt), "C1"), "fail");
+  const p = l.pay(STRANGER, SUBJECT, HBAR / 10, 1_999_999_000);
+  const r = await verifyRevenue(l, sign([p]), opt);
+  assert.equal(r.verdict, "verified");
+  assert.ok(r.provisionalUntil && r.provisionalUntil > "2033-", r.provisionalUntil ?? "null");
+  assert.match(check(r, "C4")!.reason, /window open until/);
+});
+
+test("faucet wallet that only pays the subject: unverified, not verified", async () => {
+  const { l, opt, sign } = world();
+  const sock = "0.0.6100";
+  l.pay(FAUCET, sock, 10 * HBAR, 150);
+  const p = l.pay(sock, SUBJECT, HBAR / 10, 200);
+  const r = await verifyRevenue(l, sign([p]), opt);
+  assert.equal(status(r, "C3"), "unknown");
+  assert.equal(r.verdict, "unverified");
+  assert.equal(r.verifiedTinybars, 0);
+});
+
+test("faucet wallet whose only other spending is tiny or to the subject's friends does not count", async () => {
+  const { l, opt, sign } = world();
+  const sock = "0.0.6101", friend = "0.0.6102";
+  l.pay(FAUCET, sock, 10 * HBAR, 140);
+  l.pay(SUBJECT, friend, HBAR, 141); // subject pays a friend
+  l.pay(sock, friend, HBAR, 150); // sock pays the subject's friend: not independent
+  l.pay(sock, "0.0.8003", HBAR / 5, 151); // one real independent payment: one is not enough
+  l.pay(sock, "0.0.8004", 1, 152); // dust: below the threshold
+  const p = l.pay(sock, SUBJECT, HBAR / 10, 200);
+  assert.equal((await verifyRevenue(l, sign([p]), opt)).verdict, "unverified");
+});
+
+test("money only from the faucet straight to the subject fails C2", async () => {
+  const { l, opt, sign } = world();
+  const p = l.pay(FAUCET, SUBJECT, HBAR, 200);
+  const r = await verifyRevenue(l, sign([p]), opt);
+  assert.equal(status(r, "C2"), "fail");
+  assert.equal(r.verdict, "rejected");
+});
+
+test("C1: not found is unknown (indexing lag), failed or not to the subject is fail", async () => {
+  const { l, opt, sign } = world();
+  const missing = await verifyRevenue(l, sign(["0.0.1@1.1"]), opt);
+  assert.equal(status(missing, "C1"), "unknown");
+  assert.equal(missing.verdict, "unverified");
   const failed = l.pay(STRANGER, SUBJECT, 5, 200, { result: "INSUFFICIENT_PAYER_BALANCE" });
   assert.equal(status(await verifyRevenue(l, sign([failed]), opt), "C1"), "fail");
   const elsewhere = l.pay(STRANGER, "0.0.7777", 5, 210);
-  const r = await verifyRevenue(l, sign([elsewhere]), opt);
-  assert.equal(status(r, "C1"), "fail");
-  assert.equal(r.verdict, "rejected");
+  assert.equal((await verifyRevenue(l, sign([elsewhere]), opt)).verdict, "rejected");
 });
 
 test("C3 fails: the subject funded the payer one hop back", async () => {
   const { l, opt, sign } = world();
   const sock = "0.0.6002";
-  l.pay(SUBJECT, sock, 50_000_000, 150);
-  const p = l.pay(sock, SUBJECT, 10_000_000, 200);
+  l.pay(SUBJECT, sock, HBAR / 2, 150);
+  const p = l.pay(sock, SUBJECT, HBAR / 10, 200);
   const r = await verifyRevenue(l, sign([p]), opt);
   assert.equal(status(r, "C3"), "fail");
   assert.equal(r.verdict, "rejected");
@@ -59,116 +106,147 @@ test("C3 fails: the subject funded the payer one hop back", async () => {
 test("C3 fails: two hops back through a middle account", async () => {
   const { l, opt, sign } = world();
   const mid = "0.0.6003", sock = "0.0.6004";
-  l.pay(SUBJECT, mid, 80_000_000, 140);
-  l.pay(mid, sock, 60_000_000, 150);
-  const p = l.pay(sock, SUBJECT, 10_000_000, 200);
+  l.pay(SUBJECT, mid, HBAR, 140);
+  l.pay(mid, sock, HBAR / 2, 150);
+  const p = l.pay(sock, SUBJECT, HBAR / 10, 200);
   const r = await verifyRevenue(l, sign([p]), opt);
   assert.equal(status(r, "C3"), "fail");
-  assert.match(r.payments[0].checks.find((c) => c.id === "C3")!.reason, /2 hops/);
-});
-
-test("C3 looks only at funding before the payment; money sent later is C4's job", async () => {
-  const { l, opt, sign } = world();
-  const p = l.pay(STRANGER, SUBJECT, 10_000_000, 200);
-  l.pay(SUBJECT, STRANGER, 1_000, 300); // subject funds the payer only after being paid
-  const r = await verifyRevenue(l, sign([p]), opt);
-  assert.equal(status(r, "C3"), "pass");
-  assert.equal(status(r, "C4"), "fail");
-});
-
-test("C3 treats faucet and treasury funding as neutral, not as a funder to walk", async () => {
-  const { l, opt, sign } = world();
-  const p = l.pay(STRANGER, SUBJECT, 10_000_000, 200);
-  const c3 = (await verifyRevenue(l, sign([p]), opt)).payments[0].checks.find((c) => c.id === "C3")!;
-  assert.equal(c3.status, "pass");
-  assert.match(c3.reason, /system accounts/);
-});
-
-test("C4 fails: the subject pays the payer back later", async () => {
-  const { l, opt, sign } = world();
-  const p = l.pay(STRANGER, SUBJECT, 10_000_000, 200);
-  l.pay(SUBJECT, STRANGER, 9_000_000, 260);
-  const r = await verifyRevenue(l, sign([p]), opt);
-  assert.equal(status(r, "C4"), "fail");
-  assert.equal(r.verdict, "rejected");
-});
-
-test("C5 fails: signature by another key, or over different payments", async () => {
-  const { l, opt, sign } = world();
-  const p = l.pay(STRANGER, SUBJECT, 10_000_000, 200);
-  const other = PrivateKey.generateECDSA();
-  const base = { subject: SUBJECT, payments: [p], project: "x" };
-  const forged = { ...base, signature: Buffer.from(other.sign(Buffer.from(consentMessage(base)))).toString("hex") };
-  assert.equal((await verifyRevenue(l, forged, opt)).signature.status, "fail");
-  const signedOther = { ...sign(["0.0.1@1.1"]), payments: [p] };
-  const r = await verifyRevenue(l, signedOther, opt);
-  assert.equal(r.signature.status, "fail");
-  assert.equal(r.verdict, "rejected");
-});
-
-test("C6 fails: PaidBy's own accounts never count as revenue", async () => {
-  const { l, opt, sign } = world();
-  const p = l.pay(STRANGER, SUBJECT, 10_000_000, 200);
-  const r = await verifyRevenue(l, sign([p]), { ...opt, ownAccounts: new Set([STRANGER]) });
-  assert.equal(status(r, "C6"), "fail");
-  assert.equal(r.verdict, "rejected");
-});
-
-test("unverified: payer history too long to walk is not a pass", async () => {
-  const { l, opt, sign } = world();
-  const busy = "0.0.6005";
-  for (let i = 0; i < 30; i++) l.pay(`0.0.${7000 + i}`, busy, 1_000, 120 + i);
-  const p = l.pay(busy, SUBJECT, 10_000_000, 200);
-  const r = await verifyRevenue(l, sign([p]), opt);
-  assert.equal(status(r, "C3"), "unknown");
-  assert.equal(r.verdict, "unverified");
-  assert.equal(r.verifiedTinybars, 0);
-});
-
-test("the same payment written two ways counts once", async () => {
-  const { l, opt, sign } = world();
-  const p = l.pay(STRANGER, SUBJECT, 10_000_000, 200, { feePayer: FACILITATOR }); // 0.0.X@200.000000123
-  const [acc, rest] = p.split("@");
-  const [sec, nanos] = rest.split(".");
-  const other = `${acc}-${sec}-${String(Number(nanos))}`; // same id, dash form, nanos without padding
-  const r = await verifyRevenue(l, sign([p, other]), opt);
-  assert.equal(r.verdict, "verified");
-  assert.equal(r.payments.length, 1);
-  assert.equal(r.verifiedTinybars, 10_000_000);
+  assert.match(check(r, "C3")!.reason, /2 hops/);
 });
 
 test("C3 fails when the subject is a minor co-sender of the payer's funding", async () => {
   const { l, opt, sign } = world();
   const sock = "0.0.6010";
-  l.payMany([[STRANGER, 900_000_000], [SUBJECT, 50_000_000]], sock, 150);
-  const p = l.pay(sock, SUBJECT, 10_000_000, 200);
+  l.payMany([[STRANGER, 9 * HBAR], [SUBJECT, HBAR / 2]], sock, 150);
+  const p = l.pay(sock, SUBJECT, HBAR / 10, 200);
   assert.equal(status(await verifyRevenue(l, sign([p]), opt), "C3"), "fail");
 });
 
-test("C4 fails when the money goes back through a middle account", async () => {
+test("C3 fails when the subject funded the payer with an HTS token", async () => {
   const { l, opt, sign } = world();
-  const mid = "0.0.6011";
-  const p = l.pay(STRANGER, SUBJECT, 10_000_000, 200);
-  l.pay(SUBJECT, mid, 9_000_000, 250);
-  l.pay(mid, STRANGER, 8_000_000, 260);
-  const r = await verifyRevenue(l, sign([p]), opt);
-  assert.equal(status(r, "C4"), "fail");
-  assert.match(r.payments[0].checks.find((c) => c.id === "C4")!.reason, /2 hops/);
+  const sock = "0.0.6020";
+  l.pay(FAUCET, sock, HBAR, 140);
+  l.payToken("0.0.429274", SUBJECT, sock, 5_000_000, 150);
+  const p = l.pay(sock, SUBJECT, HBAR / 10, 200);
+  assert.equal(status(await verifyRevenue(l, sign([p]), opt), "C3"), "fail");
 });
 
-test("C4 fails when the subject is a minor co-sender of the payment back", async () => {
+test("C3 fails when payer and subject share one public key", async () => {
+  const { l, opt, sign, key } = world();
+  l.keys.set(STRANGER, { type: "ECDSA_SECP256K1", key: key.publicKey.toStringRaw() });
+  const p = l.pay(STRANGER, SUBJECT, HBAR / 10, 200);
+  const r = await verifyRevenue(l, sign([p]), opt);
+  assert.equal(status(r, "C3"), "fail");
+  assert.match(check(r, "C3")!.reason, /same public key/);
+});
+
+test("a second, smaller sender in the payment is checked too", async () => {
   const { l, opt, sign } = world();
-  const p = l.pay(STRANGER, SUBJECT, 10_000_000, 200);
-  l.payMany([["0.0.6012", 50_000_000], [SUBJECT, 1_000_000]], STRANGER, 250);
-  assert.equal(status(await verifyRevenue(l, sign([p]), opt), "C4"), "fail");
+  const q = "0.0.6030";
+  l.pay(SUBJECT, q, 5 * HBAR, 150); // subject funds Q
+  const p = l.payMany([[STRANGER, 100_000], [q, 99_999]], SUBJECT, 200);
+  const r = await verifyRevenue(l, sign([p]), opt);
+  assert.deepEqual(r.payments[0].payers.sort(), [STRANGER, q].sort());
+  assert.equal(status(r, "C3"), "fail");
+  assert.equal(r.verdict, "rejected");
+  assert.equal(r.verifiedTinybars, 0);
+});
+
+test("C3 looks only at funding before the payment; money sent later is C4's job", async () => {
+  const { l, opt, sign } = world();
+  const p = l.pay(STRANGER, SUBJECT, HBAR / 10, 200);
+  l.pay(SUBJECT, STRANGER, 1_000, 300);
+  const r = await verifyRevenue(l, sign([p]), opt);
+  assert.equal(status(r, "C3"), "pass");
+  assert.equal(status(r, "C4"), "fail");
 });
 
 test("an account that paid only the network fee of a funding transfer did not fund the payer", async () => {
   const { l, opt, sign } = world();
   const payer = "0.0.6013";
-  l.pay(STRANGER, payer, 50_000_000, 150, { feePayer: SUBJECT }); // subject relayed it, like an x402 facilitator
-  const p = l.pay(payer, SUBJECT, 10_000_000, 200);
+  l.pay(STRANGER, payer, HBAR / 2, 150, { feePayer: SUBJECT }); // subject relayed it, like an x402 facilitator
+  const p = l.pay(payer, SUBJECT, HBAR / 10, 200);
+  assert.equal(status(await verifyRevenue(l, sign([p]), opt), "C3"), "pass");
+});
+
+test("a fee payer that also slips value in is a sender", async () => {
+  const { l, opt, sign } = world();
+  const payer = "0.0.6014";
+  // Subject pays the fee and quietly adds 500 tinybars, staying under the fee size; the stranger pays the rest.
+  l.txs.push({
+    id: "0.0.5001-150-000000999", consensus: "150.000000999", result: "SUCCESS", name: "CRYPTOTRANSFER",
+    transfers: [{ account: SUBJECT, amount: -900 }, { account: STRANGER, amount: -HBAR / 2 }, { account: payer, amount: HBAR / 2 + 500 }, { account: "0.0.3", amount: 400 }],
+    tokenTransfers: [], feePayer: SUBJECT, fee: 1000,
+  });
+  l.created.set(payer, "149.0");
+  const p = l.pay(payer, SUBJECT, HBAR / 10, 200);
+  assert.equal(status(await verifyRevenue(l, sign([p]), opt), "C3"), "fail");
+});
+
+test("C4 fails: the subject pays the payer back, directly, via a middle account, or in a token", async () => {
+  for (const back of ["direct", "middle", "cosender", "token"] as const) {
+    const { l, opt, sign } = world();
+    const p = l.pay(STRANGER, SUBJECT, HBAR / 10, 200);
+    if (back === "direct") l.pay(SUBJECT, STRANGER, HBAR / 20, 260);
+    if (back === "middle") { l.pay(SUBJECT, "0.0.6011", HBAR / 20, 250); l.pay("0.0.6011", STRANGER, HBAR / 25, 260); }
+    if (back === "cosender") l.payMany([["0.0.6012", HBAR / 2], [SUBJECT, 1_000_000]], STRANGER, 250);
+    if (back === "token") l.payToken("0.0.429274", SUBJECT, STRANGER, 1_000_000, 250);
+    const r = await verifyRevenue(l, sign([p]), opt);
+    assert.equal(status(r, "C4"), "fail", back);
+    assert.equal(r.verdict, "rejected", back);
+  }
+});
+
+test("C5 fails on a wrong signature; an unsupported key type is unknown", async () => {
+  const { l, opt, sign } = world();
+  const p = l.pay(STRANGER, SUBJECT, HBAR / 10, 200);
+  const other = PrivateKey.generateECDSA();
+  const base = { subject: SUBJECT, payments: [p], project: "x" };
+  const forged = { ...base, signature: Buffer.from(other.sign(Buffer.from(consentMessage(base)))).toString("hex") };
+  assert.equal((await verifyRevenue(l, forged, opt)).signature.status, "fail");
+  const signedOther = { ...sign(["0.0.1@1.1"]), payments: [p] };
+  assert.equal((await verifyRevenue(l, signedOther, opt)).verdict, "rejected");
+  l.keys.set(SUBJECT, { type: "ProtobufEncoded", key: "abcd" });
   const r = await verifyRevenue(l, sign([p]), opt);
-  assert.equal(status(r, "C3"), "pass");
+  assert.equal(r.signature.status, "unknown");
+  assert.equal(r.verdict, "unverified");
+});
+
+test("C6 fails: PaidBy's own accounts never count as revenue", async () => {
+  const { l, opt, sign } = world();
+  const p = l.pay(STRANGER, SUBJECT, HBAR / 10, 200);
+  const r = await verifyRevenue(l, sign([p]), { ...opt, ownAccounts: new Set([STRANGER]) });
+  assert.equal(status(r, "C6"), "fail");
+  assert.equal(r.verdict, "rejected");
+});
+
+test("history too long or too wide to walk gives unknown, never pass", async () => {
+  const { l, opt, sign } = world();
+  const busy = "0.0.6005";
+  for (let i = 0; i < 12; i++) l.pay(`0.0.${7000 + i}`, busy, 1_000, 120 + i);
+  const p = l.pay(busy, SUBJECT, HBAR / 10, 200);
+  const r = await verifyRevenue(l, sign([p]), opt); // 12 funders > maxFanout 10
+  assert.equal(status(r, "C3"), "unknown");
+  assert.equal(r.verdict, "unverified");
+  assert.equal(r.verifiedTinybars, 0);
+});
+
+test("running out of mirror node budget gives unknown, not an error", async () => {
+  const { l, opt, sign } = world();
+  const p = l.pay(STRANGER, SUBJECT, HBAR / 10, 200);
+  l.debits = async () => { throw new BudgetExceeded("more than 120 mirror node calls"); };
+  const r = await verifyRevenue(l, sign([p]), opt);
+  assert.equal(r.verdict, "unverified");
+  assert.match(r.payments[0].checks[0].reason, /check stopped/);
+});
+
+test("the same payment written two ways counts once", async () => {
+  const { l, opt, sign } = world();
+  const p = l.pay(STRANGER, SUBJECT, HBAR / 10, 200, { feePayer: FACILITATOR });
+  const [acc, rest] = p.split("@");
+  const [sec, nanos] = rest.split(".");
+  const r = await verifyRevenue(l, sign([p, `${acc}-${sec}-${Number(nanos)}`]), opt);
   assert.equal(r.verdict, "verified");
+  assert.equal(r.payments.length, 1);
+  assert.equal(r.verifiedTinybars, HBAR / 10);
 });

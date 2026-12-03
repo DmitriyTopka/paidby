@@ -20,7 +20,7 @@ export class FakeLedger implements Ledger {
     ];
     if (feePayer !== from) transfers.push({ account: feePayer, amount: -fee });
     for (const a of [from, to]) if (!this.created.has(a)) this.created.set(a, `${at - 1}.0`);
-    this.txs.push({ id: mirrorTxId(id), consensus: `${at}.${String(this.seq).padStart(9, "0")}`, result: opts.result ?? "SUCCESS", name: "CRYPTOTRANSFER", transfers, feePayer, fee });
+    this.txs.push({ id: mirrorTxId(id), consensus: `${at}.${String(this.seq).padStart(9, "0")}`, result: opts.result ?? "SUCCESS", name: "CRYPTOTRANSFER", transfers, tokenTransfers: [], feePayer, fee });
     return id;
   }
 
@@ -30,7 +30,20 @@ export class FakeLedger implements Ledger {
     const total = froms.reduce((a, [, n]) => a + n, 0);
     const transfers = [...froms.map(([account, n]) => ({ account, amount: -n })), { account: to, amount: total }];
     if (!this.created.has(to)) this.created.set(to, `${at - 1}.0`);
-    this.txs.push({ id: mirrorTxId(id), consensus: `${at}.${String(this.seq).padStart(9, "0")}`, result: "SUCCESS", name: "CRYPTOTRANSFER", transfers, feePayer: froms[0][0], fee: 0 });
+    this.txs.push({ id: mirrorTxId(id), consensus: `${at}.${String(this.seq).padStart(9, "0")}`, result: "SUCCESS", name: "CRYPTOTRANSFER", transfers, tokenTransfers: [], feePayer: froms[0][0], fee: 0 });
+    return id;
+  }
+
+  /** An HTS token transfer: `from` sends `amount` units of `token` to `to`, paying a small HBAR fee. */
+  payToken(token: string, from: string, to: string, amount: number, at: number): string {
+    const id = `${from}@${at}.${String(++this.seq).padStart(9, "0")}`;
+    for (const a of [from, to]) if (!this.created.has(a)) this.created.set(a, `${at - 1}.0`);
+    this.txs.push({
+      id: mirrorTxId(id), consensus: `${at}.${String(this.seq).padStart(9, "0")}`, result: "SUCCESS", name: "CRYPTOTRANSFER",
+      transfers: [{ account: from, amount: -1000 }, { account: "0.0.3", amount: 1000 }],
+      tokenTransfers: [{ token, account: from, amount: -amount }, { token, account: to, amount }],
+      feePayer: from, fee: 1000,
+    });
     return id;
   }
 
@@ -41,7 +54,7 @@ export class FakeLedger implements Ledger {
   private range(a: string, sign: 1 | -1, from: string, to: string, limit: number) {
     const all = this.txs
       .filter((t) => t.result === "SUCCESS" && tsCmp(t.consensus, from) >= 0 && tsCmp(t.consensus, to) <= 0)
-      .filter((t) => t.transfers.some((x) => x.account === a && Math.sign(x.amount) === sign))
+      .filter((t) => [...t.transfers, ...t.tokenTransfers].some((x) => x.account === a && Math.sign(x.amount) === sign))
       .sort((x, y) => tsCmp(x.consensus, y.consensus));
     return { txs: all.slice(0, limit), truncated: all.length > limit };
   }

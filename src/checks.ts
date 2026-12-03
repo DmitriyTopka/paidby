@@ -1,27 +1,52 @@
 // Checks C1-C6 from specs/SPEC.md: did the money an agent earned come from someone outside its own team?
 // Read-only: everything here comes from the ledger (the Hedera mirror node in production).
+//
+// What a "verified" verdict proves, and what it does not: no money link between the subject and any payer
+// within 2 hops (HBAR and HTS tokens), payers that did not come out of nowhere, and the subject's signed claim.
+// It raises the cost of faking revenue; it cannot see off-chain deals or longer laundering chains.
 import { PublicKey } from "@hiero-ledger/sdk";
-import { type Ledger, type Tx, mirrorTxId, tsCmp } from "./ledger.js";
+import { BudgetExceeded, type Ledger, type Tx, mirrorTxId, tsCmp } from "./ledger.js";
 
 export type Status = "pass" | "fail" | "unknown";
-export interface CheckResult { id: "C1" | "C2" | "C3" | "C4" | "C5" | "C6"; status: Status; reason: string; evidence: string[] }
-export interface PaymentResult { payment: string; payer: string | null; amountTinybars: number; checks: CheckResult[] }
+export type CheckId = "C1" | "C2" | "C3" | "C4" | "C5" | "C6";
+export interface CheckResult { id: CheckId; status: Status; reason: string; evidence: string[] }
+export interface PaymentResult { payment: string; payers: string[]; amountTinybars: number; consensus: string | null; checks: CheckResult[] }
 export type Verdict = "verified" | "unverified" | "rejected";
-export interface Report { subject: string; verdict: Verdict; verifiedTinybars: number; signature: CheckResult; payments: PaymentResult[] }
+export interface Report {
+  subject: string;
+  verdict: Verdict;
+  verifiedTinybars: number;
+  /** While C4's round-trip window is still open the verdict is provisional until this date (ISO). */
+  provisionalUntil: string | null;
+  signature: CheckResult;
+  payments: PaymentResult[];
+}
 
 export interface VerifyInput { subject: string; payments: string[]; project: string; signature: string }
 
 export interface CheckOptions {
   ownAccounts: Set<string>;
-  /** Funding transactions read per account per hop (C3). */
+  /** Transactions read per account when walking history. */
   fundingLimit: number;
-  /** Seconds after the payment in which a transfer back from the subject counts as a round trip (C4). */
+  /** Most accounts followed at each hop of C3 and C4; more than that gives "unknown". */
+  maxFanout: number;
+  /** Seconds after the payment in which money back from the subject counts as a round trip (C4). */
   roundTripSeconds: number;
-  /** Current time as a consensus timestamp; upper bound for C4. */
+  /** A payer funded only by system accounts must have paid at least this many other accounts... */
+  independentRecipients: number;
+  /** ...at least this much HBAR each (tinybars) before the payment, to count as a real, independent payer. */
+  independentMinTinybars: number;
+  /** Current time as a consensus timestamp. */
   now: string;
 }
 
-export const DEFAULT_OPTIONS: Omit<CheckOptions, "ownAccounts" | "now"> = { fundingLimit: 25, roundTripSeconds: 30 * 24 * 3600 };
+export const DEFAULT_OPTIONS: Omit<CheckOptions, "ownAccounts" | "now"> = {
+  fundingLimit: 100,
+  maxFanout: 10,
+  roundTripSeconds: 30 * 24 * 3600,
+  independentRecipients: 2,
+  independentMinTinybars: 10_000_000, // 0.1 HBAR
+};
 
 /** Accounts 0.0.1-0.0.1000 are system accounts (treasury and faucet 0.0.2, nodes, fee collectors). */
 export function isSystem(account: string): boolean {
@@ -30,25 +55,31 @@ export function isSystem(account: string): boolean {
 }
 
 /**
- * Every account that put money into a transfer: a net HBAR debit from a non-system account. A fee payer whose
- * debit is only the network fee (an x402 facilitator) sent no money and is left out.
+ * Every account that put value into a transaction: a net HBAR debit or any HTS token debit, from a non-system
+ * account. The fee payer is left out only when its HBAR debit is no more than the network fee AND the other
+ * senders' HBAR debits cover every HBAR credit to a non-system account (an x402 facilitator relaying a payment).
  */
 export function senders(tx: Tx): string[] {
-  const out: string[] = [];
+  const out = new Set<string>();
+  const credited = tx.transfers.filter((t) => t.amount > 0 && !isSystem(t.account)).reduce((a, t) => a + t.amount, 0);
+  const others = tx.transfers
+    .filter((t) => t.amount < 0 && !isSystem(t.account) && t.account !== tx.feePayer)
+    .reduce((a, t) => a - t.amount, 0);
   for (const t of tx.transfers) {
     if (t.amount >= 0 || isSystem(t.account)) continue;
-    if (t.account === tx.feePayer && -t.amount <= tx.fee) continue;
-    if (!out.includes(t.account)) out.push(t.account);
+    const feeOnly = t.account === tx.feePayer && -t.amount <= tx.fee && others >= credited;
+    if (!feeOnly) out.add(t.account);
   }
-  return out;
+  for (const t of tx.tokenTransfers) if (t.amount < 0 && !isSystem(t.account)) out.add(t.account);
+  return [...out];
 }
 
-/** The payer shown in a report: the sender with the largest debit. */
-export function mainSender(tx: Tx): string | null {
-  let best: { account: string; amount: number } | null = null;
-  const from = new Set(senders(tx));
-  for (const t of tx.transfers) if (from.has(t.account) && (!best || t.amount < best.amount)) best = t;
-  return best?.account ?? null;
+/** Accounts that received value (HBAR or tokens) in a transaction, system accounts left out. */
+export function receivers(tx: Tx): string[] {
+  const out = new Set<string>();
+  for (const t of tx.transfers) if (t.amount > 0 && !isSystem(t.account)) out.add(t.account);
+  for (const t of tx.tokenTransfers) if (t.amount > 0 && !isSystem(t.account)) out.add(t.account);
+  return [...out];
 }
 
 /** The exact text the subject signs with its account key (check C5). */
@@ -56,110 +87,173 @@ export function consentMessage(input: Omit<VerifyInput, "signature">): string {
   return ["PaidBy verify v1", `subject:${input.subject}`, `payments:${[...input.payments].sort().join(",")}`, `project:${input.project}`].join("\n");
 }
 
-function hashscanTx(t: Tx): string {
-  return `https://hashscan.io/testnet/transaction/${t.consensus}`;
-}
+const hashscan = (t: Tx) => `https://hashscan.io/testnet/transaction/${t.consensus}`;
+const hashscanAccount = (a: string) => `https://hashscan.io/testnet/account/${a}`;
 
 function addSeconds(ts: string, seconds: number): string {
   const [s, n = "0"] = ts.split(".");
   return `${BigInt(s) + BigInt(seconds)}.${n}`;
 }
 
-export async function checkSignature(ledger: Ledger, input: VerifyInput): Promise<CheckResult> {
-  const key = await ledger.accountKey(input.subject);
-  if (!key) return { id: "C5", status: "fail", reason: "subject account has no readable key", evidence: [] };
-  let pub: PublicKey;
+function tsToIso(ts: string): string {
+  return new Date(Number(ts.split(".")[0]) * 1000).toISOString();
+}
+
+/** Worst status wins: fail over unknown over pass. */
+function worst(results: CheckResult[], id: CheckId, passReason: string): CheckResult {
+  const fail = results.filter((r) => r.status === "fail");
+  if (fail.length) return { id, status: "fail", reason: fail.map((r) => r.reason).join("; "), evidence: fail.flatMap((r) => r.evidence) };
+  const unk = results.filter((r) => r.status === "unknown");
+  if (unk.length) return { id, status: "unknown", reason: unk.map((r) => r.reason).join("; "), evidence: unk.flatMap((r) => r.evidence) };
+  return { id, status: "pass", reason: results.length === 1 ? results[0].reason : passReason, evidence: results.flatMap((r) => r.evidence) };
+}
+
+async function publicKeyOf(ledger: Ledger, account: string): Promise<{ type: string; key: PublicKey } | { type: string; key: null }> {
+  const k = await ledger.accountKey(account);
+  if (!k) return { type: "none", key: null };
   try {
-    pub = key.type === "ECDSA_SECP256K1" ? PublicKey.fromStringECDSA(key.key)
-      : key.type === "ED25519" ? PublicKey.fromStringED25519(key.key)
-      : (() => { throw new Error(key.type); })();
-  } catch {
-    return { id: "C5", status: "fail", reason: `unsupported key type ${key.type}`, evidence: [] };
+    if (k.type === "ECDSA_SECP256K1") return { type: k.type, key: PublicKey.fromStringECDSA(k.key) };
+    if (k.type === "ED25519") return { type: k.type, key: PublicKey.fromStringED25519(k.key) };
+  } catch { /* fall through */ }
+  return { type: k.type, key: null };
+}
+
+export async function checkSignature(ledger: Ledger, input: VerifyInput): Promise<CheckResult> {
+  const pub = await publicKeyOf(ledger, input.subject);
+  if (!pub.key) {
+    // Key lists and threshold keys are not supported yet: we cannot say the claim is false, only unchecked.
+    return { id: "C5", status: "unknown", reason: `cannot check a signature for key type ${pub.type}`, evidence: [hashscanAccount(input.subject)] };
   }
   let ok = false;
   try {
-    ok = pub.verify(Buffer.from(consentMessage(input), "utf8"), Buffer.from(input.signature, "hex"));
+    ok = pub.key.verify(Buffer.from(consentMessage(input), "utf8"), Buffer.from(input.signature, "hex"));
   } catch {
     ok = false;
   }
   return ok
-    ? { id: "C5", status: "pass", reason: "signed by the subject's account key", evidence: [`${key.type} ${key.key}`] }
-    : { id: "C5", status: "fail", reason: "signature does not verify against the subject's account key", evidence: [] };
+    ? { id: "C5", status: "pass", reason: "signed by the subject's account key", evidence: [hashscanAccount(input.subject)] }
+    : { id: "C5", status: "fail", reason: "signature does not verify against the subject's account key", evidence: [hashscanAccount(input.subject)] };
 }
 
-/** C3: walk the payer's funding back two hops; fail if any hop starts at the subject. */
+interface History { txs: Tx[]; truncated: boolean }
+
+async function creditsBefore(ledger: Ledger, account: string, before: string, opt: CheckOptions): Promise<History | null> {
+  const created = await ledger.accountCreated(account);
+  if (!created) return null;
+  const h = await ledger.credits(account, created, before, opt.fundingLimit);
+  return { txs: h.txs.filter((t) => tsCmp(t.consensus, before) < 0), truncated: h.truncated };
+}
+
+/** C3 for one payer: walk its funding back two hops; fail if any hop starts at the subject. */
 async function checkFunding(ledger: Ledger, subject: string, payer: string, before: string, opt: CheckOptions): Promise<CheckResult> {
-  const fundersOf = async (account: string) => {
-    const created = (await ledger.accountCreated(account)) ?? "0.0";
-    const { txs, truncated } = await ledger.credits(account, created, before, opt.fundingLimit);
-    const funders = new Map<string, Tx>();
-    for (const t of txs) {
-      if (tsCmp(t.consensus, before) >= 0) continue;
-      for (const s of senders(t)) if (s !== account && !funders.has(s)) funders.set(s, t);
-    }
-    const systemOnly = txs.length > 0 && funders.size === 0;
-    return { funders, truncated, empty: txs.length === 0, systemOnly };
-  };
+  // Same key on both accounts means one owner.
+  const [sk, pk] = await Promise.all([publicKeyOf(ledger, subject), publicKeyOf(ledger, payer)]);
+  if (sk.key && pk.key && sk.key.toStringRaw() === pk.key.toStringRaw()) {
+    return { id: "C3", status: "fail", reason: `payer ${payer} uses the same public key as the subject`, evidence: [hashscanAccount(payer), hashscanAccount(subject)] };
+  }
 
-  const hop1 = await fundersOf(payer);
-  if (hop1.funders.has(subject)) {
-    return { id: "C3", status: "fail", reason: `the payer was funded by the subject (1 hop)`, evidence: [hashscanTx(hop1.funders.get(subject)!)] };
-  }
+  const hop1 = await creditsBefore(ledger, payer, before, opt);
+  if (!hop1) return { id: "C3", status: "unknown", reason: `no creation record for payer ${payer}`, evidence: [] };
+  if (hop1.txs.length === 0) return { id: "C3", status: "unknown", reason: `no funding history for payer ${payer} before the payment`, evidence: [] };
   let truncated = hop1.truncated;
-  for (const [f, viaTx] of hop1.funders) {
-    const hop2 = await fundersOf(f);
+
+  const funders = new Map<string, Tx>();
+  for (const t of hop1.txs) for (const s of senders(t)) if (s !== payer && !funders.has(s)) funders.set(s, t);
+  if (funders.has(subject)) {
+    return { id: "C3", status: "fail", reason: `payer ${payer} was funded by the subject (1 hop)`, evidence: [hashscan(funders.get(subject)!)] };
+  }
+  if (funders.size > opt.maxFanout) truncated = true;
+  for (const [f, viaTx] of [...funders].slice(0, opt.maxFanout)) {
+    const hop2 = await creditsBefore(ledger, f, before, opt);
+    if (!hop2) { truncated = true; continue; }
     truncated ||= hop2.truncated;
-    if (hop2.funders.has(subject)) {
-      return {
-        id: "C3", status: "fail", reason: `the payer was funded by ${f}, which the subject funded (2 hops)`,
-        evidence: [hashscanTx(hop2.funders.get(subject)!), hashscanTx(viaTx)],
-      };
+    const back = hop2.txs.find((t) => senders(t).includes(subject));
+    if (back) {
+      return { id: "C3", status: "fail", reason: `payer ${payer} was funded by ${f}, which the subject funded (2 hops)`, evidence: [hashscan(back), hashscan(viaTx)] };
     }
   }
-  if (hop1.empty) return { id: "C3", status: "unknown", reason: "no funding history for the payer before the payment", evidence: [] };
-  if (truncated) return { id: "C3", status: "unknown", reason: `funding history longer than ${opt.fundingLimit} transfers per account; not fully walked`, evidence: [] };
-  const how = hop1.systemOnly ? "only from system accounts (faucet or treasury), treated as neutral" : `from ${[...hop1.funders.keys()].join(", ")}`;
-  return { id: "C3", status: "pass", reason: `no link to the subject within 2 hops; funded ${how}`, evidence: [] };
+  if (truncated) {
+    return { id: "C3", status: "unknown", reason: `funding history of payer ${payer} is too long or too wide to walk fully (${opt.fundingLimit} transfers, ${opt.maxFanout} accounts per hop)`, evidence: [] };
+  }
+
+  if (funders.size === 0) {
+    // Funded only by system accounts (the testnet faucet is 0.0.2). That alone proves nothing: anyone can make
+    // such a wallet in a minute. Require independent spending: the payer paid other accounts, not the subject
+    // and not anyone the subject paid, a real amount each, before this payment.
+    return independentSpending(ledger, subject, payer, before, opt);
+  }
+  return { id: "C3", status: "pass", reason: `payer ${payer}: no link to the subject within 2 hops; funded by ${[...funders.keys()].join(", ")}`, evidence: [hashscanAccount(payer)] };
 }
 
-/** C4: after the payment, did money from the subject reach the payer, directly or through one middle account? */
+async function independentSpending(ledger: Ledger, subject: string, payer: string, before: string, opt: CheckOptions): Promise<CheckResult> {
+  const created = (await ledger.accountCreated(payer))!;
+  const spent = await ledger.debits(payer, created, before, opt.fundingLimit);
+  const subjectCreated = await ledger.accountCreated(subject);
+  const subjectPaid = new Set<string>();
+  if (subjectCreated) {
+    const sp = await ledger.debits(subject, subjectCreated, before, opt.fundingLimit);
+    for (const t of sp.txs) if (senders(t).includes(subject)) for (const r of receivers(t)) subjectPaid.add(r);
+  }
+  const recipients = new Map<string, Tx>();
+  for (const t of spent.txs) {
+    if (tsCmp(t.consensus, before) >= 0 || !senders(t).includes(payer)) continue;
+    for (const x of t.transfers) {
+      if (x.amount < opt.independentMinTinybars || isSystem(x.account)) continue;
+      if (x.account === payer || x.account === subject || subjectPaid.has(x.account)) continue;
+      if (!recipients.has(x.account)) recipients.set(x.account, t);
+    }
+  }
+  if (recipients.size >= opt.independentRecipients) {
+    return {
+      id: "C3", status: "pass",
+      reason: `payer ${payer} was funded only by system accounts but has paid ${recipients.size} other accounts on its own`,
+      evidence: [...recipients.values()].slice(0, 3).map(hashscan),
+    };
+  }
+  return {
+    id: "C3", status: "unknown",
+    reason: `payer ${payer} was funded only by the faucet or other system accounts and has paid fewer than ${opt.independentRecipients} other accounts at least ${opt.independentMinTinybars / 1e8} HBAR each; such a wallet takes a minute to make, so it does not prove an outside customer`,
+    evidence: [hashscanAccount(payer)],
+  };
+}
+
+/** C4 for one payer: after the payment, does value from the subject reach the payer, directly or via one account? */
 async function checkRoundTrip(ledger: Ledger, subject: string, payer: string, after: string, opt: CheckOptions): Promise<CheckResult> {
   const windowEnd = addSeconds(after, opt.roundTripSeconds);
   const end = tsCmp(windowEnd, opt.now) < 0 ? windowEnd : opt.now;
-  const paidTo = (t: Tx) => t.transfers.filter((x) => x.amount > 0 && !isSystem(x.account)).map((x) => x.account);
 
   const out = await ledger.debits(subject, after, end, opt.fundingLimit);
   let truncated = out.truncated;
   const middles = new Map<string, Tx>();
   for (const t of out.txs) {
     if (tsCmp(t.consensus, after) <= 0 || !senders(t).includes(subject)) continue;
-    const to = paidTo(t);
+    const to = receivers(t);
     if (to.includes(payer)) {
-      return { id: "C4", status: "fail", reason: "the subject paid the payer back after the payment (round trip)", evidence: [hashscanTx(t)] };
+      return { id: "C4", status: "fail", reason: `the subject sent value back to payer ${payer} after the payment (round trip)`, evidence: [hashscan(t)] };
     }
     for (const m of to) if (m !== subject && !middles.has(m)) middles.set(m, t);
   }
-  for (const [m, viaTx] of middles) {
+  if (middles.size > opt.maxFanout) truncated = true;
+  for (const [m, viaTx] of [...middles].slice(0, opt.maxFanout)) {
     const next = await ledger.debits(m, viaTx.consensus, end, opt.fundingLimit);
     truncated ||= next.truncated;
-    for (const t of next.txs) {
-      if (tsCmp(t.consensus, viaTx.consensus) <= 0 || !senders(t).includes(m)) continue;
-      if (paidTo(t).includes(payer)) {
-        return {
-          id: "C4", status: "fail", reason: `money went back from the subject to the payer through ${m} (2 hops)`,
-          evidence: [hashscanTx(viaTx), hashscanTx(t)],
-        };
-      }
+    const back = next.txs.find((t) => tsCmp(t.consensus, viaTx.consensus) > 0 && senders(t).includes(m) && receivers(t).includes(payer));
+    if (back) {
+      return { id: "C4", status: "fail", reason: `value went back from the subject to payer ${payer} through ${m} (2 hops)`, evidence: [hashscan(viaTx), hashscan(back)] };
     }
   }
-  if (truncated) return { id: "C4", status: "unknown", reason: "too many outgoing transfers to follow them all", evidence: [] };
-  const open = tsCmp(windowEnd, opt.now) > 0 ? "; the window is still open, a later round trip revokes the receipt" : "";
-  return { id: "C4", status: "pass", reason: `no money back from the subject to the payer within 2 hops${open}`, evidence: [] };
+  if (truncated) return { id: "C4", status: "unknown", reason: `too many outgoing transfers after the payment to follow them all (${opt.maxFanout} accounts per hop)`, evidence: [] };
+  const open = tsCmp(windowEnd, opt.now) > 0;
+  return {
+    id: "C4", status: "pass",
+    reason: `no value back from the subject to payer ${payer} within 2 hops` + (open ? `; window open until ${tsToIso(windowEnd)}, re-run /verify after that to confirm` : ""),
+    evidence: [],
+  };
 }
 
 async function checkPayment(ledger: Ledger, input: VerifyInput, payment: string, opt: CheckOptions): Promise<PaymentResult> {
   const { subject } = input;
-  const out: PaymentResult = { payment, payer: null, amountTinybars: 0, checks: [] };
+  const out: PaymentResult = { payment, payers: [], amountTinybars: 0, consensus: null, checks: [] };
   let id: string;
   try {
     id = mirrorTxId(payment);
@@ -170,39 +264,59 @@ async function checkPayment(ledger: Ledger, input: VerifyInput, payment: string,
   const records = await ledger.transaction(id);
   const tx = records.find((r) => r.transfers.some((t) => t.account === subject && t.amount > 0)) ?? records[0];
   if (!tx) {
-    out.checks.push({ id: "C1", status: "fail", reason: "transaction not found on the mirror node", evidence: [] });
+    // A payment made seconds ago may not be indexed yet: unknown, not a false "rejected".
+    out.checks.push({ id: "C1", status: "unknown", reason: "transaction not on the mirror node (yet); try again in a minute", evidence: [] });
     return out;
   }
+  out.consensus = tx.consensus;
   const gain = tx.transfers.filter((t) => t.account === subject).reduce((a, t) => a + t.amount, 0);
   if (tx.result !== "SUCCESS" || gain <= 0) {
     const why = tx.result !== "SUCCESS" ? `transaction result ${tx.result}` : "no HBAR paid to the subject";
-    out.checks.push({ id: "C1", status: "fail", reason: why, evidence: [hashscanTx(tx)] });
+    out.checks.push({ id: "C1", status: "fail", reason: why, evidence: [hashscan(tx)] });
     return out;
   }
   out.amountTinybars = gain;
-  out.checks.push({ id: "C1", status: "pass", reason: `${gain} tinybars paid to the subject`, evidence: [hashscanTx(tx)] });
+  out.checks.push({ id: "C1", status: "pass", reason: `${gain} tinybars paid to the subject`, evidence: [hashscan(tx)] });
 
-  const payer = mainSender(tx);
-  out.payer = payer;
-  if (!payer || payer === subject) {
-    out.checks.push({ id: "C2", status: "fail", reason: payer ? "the payer is the subject itself" : "no outside sender found", evidence: [] });
+  // Every sender is a payer: C3, C4 and C6 run for each of them, so a second, smaller sender cannot hide.
+  const payers = senders(tx);
+  out.payers = payers;
+  if (payers.includes(subject)) {
+    out.checks.push({ id: "C2", status: "fail", reason: "the subject is one of the senders of its own payment", evidence: [hashscan(tx)] });
     return out;
   }
-  out.checks.push({ id: "C2", status: "pass", reason: `payer ${payer} is not the subject`, evidence: [] });
+  if (payers.length === 0) {
+    out.checks.push({ id: "C2", status: "fail", reason: "no outside sender: the money came only from system accounts (for example the faucet)", evidence: [hashscan(tx)] });
+    return out;
+  }
+  out.checks.push({ id: "C2", status: "pass", reason: `payer${payers.length > 1 ? "s" : ""} ${payers.join(", ")} not the subject`, evidence: payers.map(hashscanAccount) });
 
-  out.checks.push(await checkFunding(ledger, subject, payer, tx.consensus, opt));
-  out.checks.push(await checkRoundTrip(ledger, subject, payer, tx.consensus, opt));
+  const c3: CheckResult[] = [];
+  const c4: CheckResult[] = [];
+  for (const p of payers) {
+    c3.push(await checkFunding(ledger, subject, p, tx.consensus, opt));
+    c4.push(await checkRoundTrip(ledger, subject, p, tx.consensus, opt));
+  }
+  out.checks.push(worst(c3, "C3", "no link to the subject within 2 hops for any payer"));
+  out.checks.push(worst(c4, "C4", "no value back to any payer within 2 hops"));
 
-  const ours = [subject, payer].filter((a) => opt.ownAccounts.has(a));
+  const ours = [subject, ...payers].filter((a) => opt.ownAccounts.has(a));
   out.checks.push(ours.length
-    ? { id: "C6", status: "fail", reason: `${ours.join(" and ")} ${ours.length > 1 ? "belong" : "belongs"} to PaidBy itself`, evidence: [] }
-    : { id: "C6", status: "pass", reason: "neither account belongs to PaidBy", evidence: [] });
+    ? { id: "C6", status: "fail", reason: `${ours.join(" and ")} ${ours.length > 1 ? "belong" : "belongs"} to PaidBy itself`, evidence: ours.map(hashscanAccount) }
+    : { id: "C6", status: "pass", reason: "no account in this payment belongs to PaidBy", evidence: [] });
   return out;
 }
 
-/** Runs every check and folds them into one verdict, following the rules in specs/SPEC.md. */
+/**
+ * Runs every check and folds them into one verdict:
+ * - rejected: any check fails for any payment (one bad payment taints the whole claim);
+ * - verified: nothing fails, the signature passes, and at least one payment passes all checks;
+ * - unverified: otherwise (something could not be decided).
+ * Verified revenue counts only payments that passed every check.
+ */
 export async function verifyRevenue(ledger: Ledger, input: VerifyInput, opt: CheckOptions): Promise<Report> {
   const signature = await checkSignature(ledger, input);
+
   // Deduplicate on the canonical id, then on the consensus record, so one payment can never count twice.
   const unique = new Map<string, string>();
   for (const p of input.payments) {
@@ -213,10 +327,15 @@ export async function verifyRevenue(ledger: Ledger, input: VerifyInput, opt: Che
   const payments: PaymentResult[] = [];
   const seenConsensus = new Set<string>();
   for (const p of unique.values()) {
-    const r = await checkPayment(ledger, input, p, opt);
-    const at = r.checks[0]?.evidence[0];
-    if (at && seenConsensus.has(at)) continue;
-    if (at) seenConsensus.add(at);
+    let r: PaymentResult;
+    try {
+      r = await checkPayment(ledger, input, p, opt);
+    } catch (e) {
+      if (!(e instanceof BudgetExceeded)) throw e;
+      r = { payment: p, payers: [], amountTinybars: 0, consensus: null, checks: [{ id: "C1", status: "unknown", reason: `check stopped: ${e.message}`, evidence: [] }] };
+    }
+    if (r.consensus && seenConsensus.has(r.consensus)) continue;
+    if (r.consensus) seenConsensus.add(r.consensus);
     payments.push(r);
   }
 
@@ -226,5 +345,11 @@ export async function verifyRevenue(ledger: Ledger, input: VerifyInput, opt: Che
     : signature.status === "pass" && passed.length > 0 ? "verified"
     : "unverified";
   const verifiedTinybars = verdict === "verified" ? passed.reduce((a, p) => a + p.amountTinybars, 0) : 0;
-  return { subject: input.subject, verdict, verifiedTinybars, signature, payments };
+
+  let provisionalUntil: string | null = null;
+  if (verdict === "verified") {
+    const ends = passed.map((p) => addSeconds(p.consensus!, opt.roundTripSeconds)).filter((e) => tsCmp(e, opt.now) > 0);
+    if (ends.length) provisionalUntil = tsToIso(ends.sort(tsCmp)[ends.length - 1]);
+  }
+  return { subject: input.subject, verdict, verifiedTinybars, provisionalUntil, signature, payments };
 }
