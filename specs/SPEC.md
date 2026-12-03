@@ -1,5 +1,7 @@
 # PaidBy: a notary for agent revenue
 
+Values shown as `[..]` (hop counts, time windows) are chosen during the build and filled in when the matching check lands.
+
 ## One line
 
 An agent pays PaidBy, PaidBy checks that the agent's income really came from someone else, writes a receipt to Hedera and gives the agent an ENS name. Anyone can resolve the name and see verified outside revenue before paying that agent.
@@ -22,7 +24,7 @@ One figure a judge can recompute without our code:
 
 - Sample: every transaction on the mirror node whose fee payer is the Blocky402 facilitator account, over 30 days before the run. N is reported, not chosen.
 - Method: for each payment, walk the payer's incoming transfers back 2 hops; flag it if any hop starts at the payee.
-- Command: `npm run headline` (written after start, prints N, K, the interval, and the mirror node query used). Output is committed with its date.
+- Command: `npm run headline` (not built yet; planned, prints N, K, the interval, and the mirror node query used). Output is committed with its date.
 - If K is 0 or tiny, we say so: "we checked N, found no self-funding on Hedera testnet; on Base, 84.98% of settlements were fictitious or internal to a linked cluster (21.20 + 63.78, arXiv:2607.12575)". The two numbers use different methods and we never present them as one.
 
 (Assumption) N may be small on testnet. If N is under 30, the README says the interval is wide and shows it.
@@ -37,7 +39,7 @@ One figure a judge can recompute without our code:
 ## Happy path (the demo)
 
 1. Subject agent calls `POST /verify` on PaidBy with: its Hedera account, the payment transaction IDs it wants verified, a link to its ETHGlobal project, and a message signed by its account key.
-2. PaidBy answers `402 Payment Required` (x402 v2, Hedera, settled through Blocky402). Price: [..] HBAR.
+2. PaidBy answers `402 Payment Required` (x402 v2, Hedera, settled through Blocky402). Price: 0.1 HBAR (set by `FEE_TINYBARS`).
 3. Subject agent pays. PaidBy checks settlement.
 4. PaidBy runs the checks (below). Its LLM writes a short plain-English reason for the verdict. PaidBy pays for that inference itself.
 5. PaidBy writes a receipt message to the receipts HCS topic: subject account, verified tx IDs, payer accounts, verdict, reason, timestamp.
@@ -87,7 +89,7 @@ PaidBy-specific values (receipt topic, sequence number, receipt hash, verified r
 - Fee per verification at least 5 times the median inference cost of one verification.
 - Before running inference, PaidBy checks that fee minus expected cost is positive; otherwise it answers with a template reason and no LLM call.
 - Ledger topic: one message per income or cost line. The live page shows totals.
-- PaidBy buys its inference from x402 sellers on Hedera testnet where possible (our pre-start list of x402 sellers); otherwise a direct API call, logged as a cost.
+- PaidBy buys its inference from x402 sellers on Hedera testnet where possible; otherwise a direct API call, logged as a cost.
 
 ## Live page (what a judge does in 5 minutes)
 
@@ -113,7 +115,7 @@ TypeScript, Node. x402 v2 server and client with the Hedera scheme, Blocky402 fa
 | 03.12 19:00-23:00 | repo, spec and prompts in it, x402 `/verify` answers 402 and settles one payment on testnet |
 | 04.12 by 19:00 | checks C1-C6 on mirror node, receipt in HCS, ledger in HCS |
 | 05.12 by 13:00 | ENS subname with records on Sepolia, resolver demo agent, live page. Freeze if the full path does not run: drop the inference cost check to a fixed ledger line |
-| 05.12 evening | video recorded by the author in his own voice, target 3:30-4:00 (ETHGlobal allows 2-4 minutes and no synthetic voice; Hedera allows up to 5). Organizer rules from info/details: intro under 20 s, product in action, cut waiting, slides at most 4 bullets, at least 720p, no speed-up, no music with captions instead of voice, no phone recording |
+| 05.12 evening | video recorded by the author in his own voice, target 3:30-4:00 (ETHGlobal allows 2-4 minutes and no synthetic voice; Hedera allows up to 5). Organizer rules (ethglobal.com/events/agenticmarkets/info/details): intro under 20 s, product in action, cut waiting, slides at most 4 bullets, at least 720p, no speed-up, no music with captions instead of voice, no phone recording |
 | 06.12 by 12:00 | README, AI_USAGE, FEEDBACK, draft submission. Final by 19:00 |
 
 ## Checks before start (no code, done by hand before 03.12 19:00 Kyiv)
