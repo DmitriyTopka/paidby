@@ -40,11 +40,13 @@ export class ReplayGuard {
   claim(key: string, now = Date.now()): boolean {
     for (const [k, at] of this.seen) if (now - at >= this.ttlMs) this.seen.delete(k);
     if (this.seen.has(key)) return false;
-    this.seen.set(key, now);
     if (this.file) {
+      // Persist before answering: if the write fails, the claim fails too (fail closed), and the
+      // caller refuses the request, which makes x402 cancel the settlement.
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
-      fs.promises.appendFile(this.file, `${key} ${now}\n`).catch(() => {});
+      fs.appendFileSync(this.file, `${key} ${now}\n`);
     }
+    this.seen.set(key, now);
     return true;
   }
 }

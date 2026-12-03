@@ -17,7 +17,6 @@ test("a payment key is accepted once and refused after", () => {
 test("used payments survive a restart and expire after the ttl", async () => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "paidby-")), "used.txt");
   assert.equal(new ReplayGuard(file).claim("k", 1000), true);
-  await new Promise((r) => setTimeout(r, 50)); // append is async
   const g = new ReplayGuard(file, Number.MAX_SAFE_INTEGER);
   assert.equal(g.claim("k", 2000), false);
   assert.equal(new ReplayGuard(undefined, 10).claim("k", 0), true);
@@ -56,4 +55,16 @@ test("the key is the Hedera transaction id, the same however the header is encod
 test("junk headers give no key", () => {
   assert.equal(paymentKey("not base64 at all"), null);
   assert.equal(paymentKey(Buffer.from('{"payload":{}}').toString("base64")), null);
+});
+
+test("a claim that cannot be saved throws instead of passing silently", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "paidby-"));
+  const g = new ReplayGuard(path.join(dir, "used.txt"));
+  fs.chmodSync(dir, 0o500); // read-only directory: the append fails
+  try {
+    assert.throws(() => g.claim("k"));
+    assert.equal(new ReplayGuard().claim("k"), true, "an unsaved key is not left half-claimed in another guard");
+  } finally {
+    fs.chmodSync(dir, 0o700);
+  }
 });
