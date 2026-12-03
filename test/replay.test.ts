@@ -68,3 +68,13 @@ test("a claim that cannot be saved throws instead of passing silently", () => {
     fs.chmodSync(dir, 0o700);
   }
 });
+
+test("a released claim can be used again, also after a restart", () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "paidby-")), "used.txt");
+  const g = new ReplayGuard(file);
+  assert.equal(g.claim("k"), true);
+  g.release("k");
+  assert.equal(new ReplayGuard(file).claim("k"), true, "release survives a restart");
+  assert.equal(g.claim("k"), true);
+  assert.equal(g.claim("k"), false);
+});

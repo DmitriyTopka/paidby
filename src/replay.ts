@@ -31,7 +31,9 @@ export class ReplayGuard {
       const now = Date.now();
       for (const line of fs.readFileSync(file, "utf8").split("\n")) {
         const [key, at] = line.trim().split(" ");
-        if (key && now - Number(at) < ttlMs) this.seen.set(key, Number(at));
+        if (!key) continue;
+        if (at === "released") this.seen.delete(key);
+        else if (now - Number(at) < ttlMs) this.seen.set(key, Number(at));
       }
     }
   }
@@ -48,5 +50,14 @@ export class ReplayGuard {
     }
     this.seen.set(key, now);
     return true;
+  }
+
+  /**
+   * Gives a claim back when the verification could not run (mirror node down). x402 cancels the settlement on
+   * our error answer, so the client may send the same payment again.
+   */
+  release(key: string): void {
+    if (!this.seen.delete(key)) return;
+    if (this.file) fs.appendFileSync(this.file, `${key} released\n`);
   }
 }

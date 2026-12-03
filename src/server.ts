@@ -58,7 +58,7 @@ function parseVerify(body: unknown): VerifyInput | string {
     payments.push(p);
   }
   if (typeof b.project !== "string" || b.project.length === 0 || b.project.length > 200) return "project must be a link to the project, up to 200 characters";
-  if (typeof b.signature !== "string" || !/^[0-9a-fA-F]{128,144}$/.test(b.signature)) return "signature must be the hex signature of the consent message (see GET /consent)";
+  if (typeof b.signature !== "string" || !/^[0-9a-fA-F]{128,144}$/.test(b.signature)) return "signature must be the hex signature of the consent message (POST /consent shows the text)";
   return { subject: b.subject, payments, project: b.project, signature: b.signature };
 }
 
@@ -88,7 +88,7 @@ app.post("/verify", async (req, res) => {
   try {
     fresh = replay.claim(key);
   } catch {
-    res.status(503).json({ error: "cannot record the payment right now; nothing was charged, try again" });
+    res.status(503).json({ error: "cannot record the payment right now; nothing was charged, sign a new payment and try again" });
     return;
   }
   if (!fresh) {
@@ -104,8 +104,10 @@ app.post("/verify", async (req, res) => {
     });
     res.json({ ...report, paidTo: paidbyAccount, feeTinybars: FEE_TINYBARS, mirrorCalls: ledger.calls, checkedAt: new Date().toISOString() });
   } catch (e) {
-    // The mirror node failed: no verdict, and a 502 makes x402 cancel the settlement.
-    res.status(502).json({ error: "mirror node unavailable, try again", detail: String((e as Error).message).slice(0, 200) });
+    // The mirror node failed: no verdict, and a 502 makes x402 cancel the settlement. The payment was not
+    // charged, so release it and let the client retry with the same one.
+    replay.release(key);
+    res.status(502).json({ error: "mirror node unavailable; nothing was charged, retry the same request", detail: String((e as Error).message).slice(0, 200) });
   }
 });
 
