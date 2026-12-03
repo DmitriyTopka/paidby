@@ -2,8 +2,13 @@
 import { mirrorGet } from "./mirror.js";
 
 export interface Transfer { account: string; amount: number }
+export interface TokenTransfer { token: string; account: string; amount: number }
 export interface Tx {
-  id: string; consensus: string; result: string; name: string; transfers: Transfer[];
+  id: string; consensus: string; result: string; name: string;
+  /** HBAR movements, net per account (tinybars). */
+  transfers: Transfer[];
+  /** HTS token movements (fungible units of each token). */
+  tokenTransfers: TokenTransfer[];
   /** Account that paid the network fee (the transaction id's account) and the fee it was charged. */
   feePayer: string; fee: number;
 }
@@ -14,7 +19,7 @@ export interface Ledger {
   transaction(id: string): Promise<Tx[]>;
   accountCreated(account: string): Promise<string | null>;
   accountKey(account: string): Promise<AccountKey | null>;
-  /** Successful transactions that credited / debited the account, oldest first, within [from, to]. */
+  /** Successful transactions that credited / debited the account (HBAR or tokens), oldest first, within [from, to]. */
   credits(account: string, from: string, to: string, limit: number): Promise<{ txs: Tx[]; truncated: boolean }>;
   debits(account: string, from: string, to: string, limit: number): Promise<{ txs: Tx[]; truncated: boolean }>;
 }
@@ -36,19 +41,29 @@ export function tsCmp(a: string, b: string): number {
   return x === y ? 0 : x < y ? -1 : 1;
 }
 
-interface MirrorTx { transaction_id: string; consensus_timestamp: string; result: string; name: string; transfers?: Transfer[]; charged_tx_fee?: number }
+interface MirrorTx {
+  transaction_id: string; consensus_timestamp: string; result: string; name: string; transfers?: Transfer[]; charged_tx_fee?: number;
+  token_transfers?: { token_id: string; account: string; amount: number }[];
+}
 
 function toTx(t: MirrorTx): Tx {
   return {
     id: t.transaction_id, consensus: t.consensus_timestamp, result: t.result, name: t.name, transfers: t.transfers ?? [],
+    tokenTransfers: (t.token_transfers ?? []).map((x) => ({ token: x.token_id, account: x.account, amount: x.amount })),
     feePayer: t.transaction_id.split("-")[0], fee: t.charged_tx_fee ?? 0,
   };
 }
 
+/** Thrown when one verification would need more mirror node calls than its budget. */
+export class BudgetExceeded extends Error {}
+
 export class MirrorLedger implements Ledger {
   calls = 0;
 
+  constructor(private maxCalls = 120) {}
+
   private async get<T>(p: string): Promise<T | null> {
+    if (this.calls >= this.maxCalls) throw new BudgetExceeded(`more than ${this.maxCalls} mirror node calls`);
     this.calls++;
     return mirrorGet<T>(p);
   }
@@ -75,11 +90,11 @@ export class MirrorLedger implements Ledger {
   // `next` link until the upper bound. So callers pass the account's creation time as `from` and a real `to`,
   // and we stop after MAX_PAGES either way. Running out of pages marks the result as truncated.
   private async list(account: string, type: "credit" | "debit", from: string, to: string, limit: number) {
-    const MAX_PAGES = 8;
+    const MAX_PAGES = 12;
     const txs: Tx[] = [];
     let pages = 0;
     let next: string | null =
-      `/transactions?account.id=${account}&type=${type}&result=success&order=asc&limit=25` +
+      `/transactions?account.id=${account}&type=${type}&result=success&order=asc&limit=100` +
       `&timestamp=gte:${from}&timestamp=lte:${to}`;
     while (next && txs.length < limit && pages < MAX_PAGES) {
       const r: { transactions: MirrorTx[]; links?: { next: string | null } } | null = await this.get(next);
