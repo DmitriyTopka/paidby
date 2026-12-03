@@ -1,6 +1,6 @@
 # PaidBy: a notary for agent revenue
 
-Values shown as `[..]` (hop counts, time windows) are chosen during the build and filled in when the matching check lands.
+Values shown as `[..]` are chosen during the build and filled in when the matching step lands.
 
 ## One line
 
@@ -55,21 +55,23 @@ For every payment the subject wants verified:
 |---|---|---|
 | C1 Payment exists | mirror node `/api/v1/transactions/{id}` | not found, not successful, or not to the subject account |
 | C2 Payer is not the subject | account IDs | payer equals subject |
-| C3 Payer was not funded by the subject | mirror node: first [..] funding transfers into the payer account, walked [..] hops back | any hop reaches the subject account or an account the subject funded |
-| C4 Subject did not fund the payer later | mirror node: transfers subject to payer within [..] days | a transfer back exists (round trip) |
-| C5 Subject owns its claim | verify the signed message against the subject account key | signature invalid |
-| C6 Payer and subject are not both ours | PaidBy keeps a list of its own accounts | either is in the list |
+| C3 Payer was not funded by the subject | mirror node: up to 100 funding transactions per account (HBAR and HTS tokens), walked 2 hops back, at most 10 accounts per hop | any hop reaches the subject; or payer and subject share a public key. A payer funded only by system accounts (the faucet) must also have paid at least 2 other accounts 0.1 HBAR or more each, not the subject and not anyone the subject paid; otherwise unknown |
+| C4 Subject did not fund the payer later | mirror node: value (HBAR or tokens) leaving the subject within 30 days after the payment, followed 2 hops forward | it reaches the payer (round trip) |
+| C5 Subject owns its claim | verify the signed consent text (`POST /consent`) against the subject account key | signature invalid (an unsupported key type gives unknown) |
+| C6 Payer and subject are not ours | PaidBy keeps a list of its own accounts | the subject or any payer is in the list |
 
 Verdicts:
-- **verified**: all checks pass for at least one payment.
-- **unverified**: C3 or C4 cannot reach a conclusion (for example faucet-funded accounts with no history). Receipt written, no ENS name.
-- **rejected**: any of C1, C2, C5, C6 fails, or C3/C4 find a link. Receipt written with the reason, no name; an existing name is revoked.
+Every sender of a payment is a payer, and C3, C4 and C6 run for each of them.
 
-Limits stated in README: a determined team can launder funds through enough hops; we raise the cost, we do not make it impossible. Faucet funding is common on testnet and is treated as neutral, not as proof.
+- **rejected**: any check fails for any payment (one bad payment taints the whole claim). Receipt written with the reason, no name; an existing name is revoked.
+- **verified**: nothing fails, C5 passes, and at least one payment passes every check. Verified revenue counts only those payments. While a payment's 30-day C4 window is open, the verdict carries `provisionalUntil`.
+- **unverified**: anything else, for example a faucet wallet with no spending of its own, a history too long to walk, or a payment not yet on the mirror node. Receipt written, no ENS name.
+
+Limits stated in README: a determined team can launder funds through more hops, wait out the 30-day window, or settle off-chain; we raise the cost of faking revenue, we do not make it impossible. Faucet funding alone is not enough: a payer must show independent spending.
 
 ## Revocation
 
-If a later check finds a round trip (C4), PaidBy writes a revocation to HCS and clears the ENS records. Resolvers must check the receipt, not only the name.
+A verdict inside the 30-day window is provisional. Re-running `/verify` after `provisionalUntil` gives the final answer. If a later check finds a round trip (C4), PaidBy writes a revocation to HCS and clears the ENS records (planned with the HCS step). Resolvers must check the receipt, not only the name.
 
 ## ENS records
 
@@ -128,5 +130,5 @@ TypeScript, Node. x402 v2 server and client with the Hedera scheme, Blocky402 fa
 ## Open questions
 
 - `paidby.eth` was free on Sepolia (ENS registry owner 0x0, checked 03.12 before start). Whether the ENSv2 beta registry shares that namespace is checked at the ENS step.
-- How many hops for C3 keep the mirror node calls under the rate limit [..].
+- Mirror node budget: 2 hops, 10 accounts per hop, 100 transactions per account, at most 120 calls per verification. Very active accounts get unknown.
 - Will other teams pay at all (assumption, unknown). Fallback: ENS track first, honest ledger with outside revenue 0.
