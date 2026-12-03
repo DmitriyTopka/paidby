@@ -136,3 +136,39 @@ test("the same payment written two ways counts once", async () => {
   assert.equal(r.payments.length, 1);
   assert.equal(r.verifiedTinybars, 10_000_000);
 });
+
+test("C3 fails when the subject is a minor co-sender of the payer's funding", async () => {
+  const { l, opt, sign } = world();
+  const sock = "0.0.6010";
+  l.payMany([[STRANGER, 900_000_000], [SUBJECT, 50_000_000]], sock, 150);
+  const p = l.pay(sock, SUBJECT, 10_000_000, 200);
+  assert.equal(status(await verifyRevenue(l, sign([p]), opt), "C3"), "fail");
+});
+
+test("C4 fails when the money goes back through a middle account", async () => {
+  const { l, opt, sign } = world();
+  const mid = "0.0.6011";
+  const p = l.pay(STRANGER, SUBJECT, 10_000_000, 200);
+  l.pay(SUBJECT, mid, 9_000_000, 250);
+  l.pay(mid, STRANGER, 8_000_000, 260);
+  const r = await verifyRevenue(l, sign([p]), opt);
+  assert.equal(status(r, "C4"), "fail");
+  assert.match(r.payments[0].checks.find((c) => c.id === "C4")!.reason, /2 hops/);
+});
+
+test("C4 fails when the subject is a minor co-sender of the payment back", async () => {
+  const { l, opt, sign } = world();
+  const p = l.pay(STRANGER, SUBJECT, 10_000_000, 200);
+  l.payMany([["0.0.6012", 50_000_000], [SUBJECT, 1_000_000]], STRANGER, 250);
+  assert.equal(status(await verifyRevenue(l, sign([p]), opt), "C4"), "fail");
+});
+
+test("an account that paid only the network fee of a funding transfer did not fund the payer", async () => {
+  const { l, opt, sign } = world();
+  const payer = "0.0.6013";
+  l.pay(STRANGER, payer, 50_000_000, 150, { feePayer: SUBJECT }); // subject relayed it, like an x402 facilitator
+  const p = l.pay(payer, SUBJECT, 10_000_000, 200);
+  const r = await verifyRevenue(l, sign([p]), opt);
+  assert.equal(status(r, "C3"), "pass");
+  assert.equal(r.verdict, "verified");
+});

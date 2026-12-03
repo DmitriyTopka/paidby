@@ -29,13 +29,25 @@ export function isSystem(account: string): boolean {
   return Number.isFinite(n) && n <= 1000;
 }
 
-/** The account that sent the money in a transfer: the largest net HBAR debit that is not a system account. */
-export function mainSender(tx: Tx): string | null {
-  let best: { account: string; amount: number } | null = null;
+/**
+ * Every account that put money into a transfer: a net HBAR debit from a non-system account. A fee payer whose
+ * debit is only the network fee (an x402 facilitator) sent no money and is left out.
+ */
+export function senders(tx: Tx): string[] {
+  const out: string[] = [];
   for (const t of tx.transfers) {
     if (t.amount >= 0 || isSystem(t.account)) continue;
-    if (!best || t.amount < best.amount) best = t;
+    if (t.account === tx.feePayer && -t.amount <= tx.fee) continue;
+    if (!out.includes(t.account)) out.push(t.account);
   }
+  return out;
+}
+
+/** The payer shown in a report: the sender with the largest debit. */
+export function mainSender(tx: Tx): string | null {
+  let best: { account: string; amount: number } | null = null;
+  const from = new Set(senders(tx));
+  for (const t of tx.transfers) if (from.has(t.account) && (!best || t.amount < best.amount)) best = t;
   return best?.account ?? null;
 }
 
@@ -83,8 +95,7 @@ async function checkFunding(ledger: Ledger, subject: string, payer: string, befo
     const funders = new Map<string, Tx>();
     for (const t of txs) {
       if (tsCmp(t.consensus, before) >= 0) continue;
-      const s = mainSender(t);
-      if (s && s !== account && !funders.has(s)) funders.set(s, t);
+      for (const s of senders(t)) if (s !== account && !funders.has(s)) funders.set(s, t);
     }
     const systemOnly = txs.length > 0 && funders.size === 0;
     return { funders, truncated, empty: txs.length === 0, systemOnly };
@@ -111,18 +122,39 @@ async function checkFunding(ledger: Ledger, subject: string, payer: string, befo
   return { id: "C3", status: "pass", reason: `no link to the subject within 2 hops; funded ${how}`, evidence: [] };
 }
 
-/** C4: did the subject send money back to the payer after the payment? */
+/** C4: after the payment, did money from the subject reach the payer, directly or through one middle account? */
 async function checkRoundTrip(ledger: Ledger, subject: string, payer: string, after: string, opt: CheckOptions): Promise<CheckResult> {
-  const end = tsCmp(addSeconds(after, opt.roundTripSeconds), opt.now) < 0 ? addSeconds(after, opt.roundTripSeconds) : opt.now;
-  const { txs, truncated } = await ledger.debits(subject, after, end, opt.fundingLimit);
-  for (const t of txs) {
-    if (tsCmp(t.consensus, after) <= 0) continue;
-    if (mainSender(t) === subject && t.transfers.some((x) => x.account === payer && x.amount > 0)) {
+  const windowEnd = addSeconds(after, opt.roundTripSeconds);
+  const end = tsCmp(windowEnd, opt.now) < 0 ? windowEnd : opt.now;
+  const paidTo = (t: Tx) => t.transfers.filter((x) => x.amount > 0 && !isSystem(x.account)).map((x) => x.account);
+
+  const out = await ledger.debits(subject, after, end, opt.fundingLimit);
+  let truncated = out.truncated;
+  const middles = new Map<string, Tx>();
+  for (const t of out.txs) {
+    if (tsCmp(t.consensus, after) <= 0 || !senders(t).includes(subject)) continue;
+    const to = paidTo(t);
+    if (to.includes(payer)) {
       return { id: "C4", status: "fail", reason: "the subject paid the payer back after the payment (round trip)", evidence: [hashscanTx(t)] };
     }
+    for (const m of to) if (m !== subject && !middles.has(m)) middles.set(m, t);
   }
-  if (truncated) return { id: "C4", status: "unknown", reason: "too many outgoing transfers from the subject to check them all", evidence: [] };
-  return { id: "C4", status: "pass", reason: "no transfer back from the subject to the payer", evidence: [] };
+  for (const [m, viaTx] of middles) {
+    const next = await ledger.debits(m, viaTx.consensus, end, opt.fundingLimit);
+    truncated ||= next.truncated;
+    for (const t of next.txs) {
+      if (tsCmp(t.consensus, viaTx.consensus) <= 0 || !senders(t).includes(m)) continue;
+      if (paidTo(t).includes(payer)) {
+        return {
+          id: "C4", status: "fail", reason: `money went back from the subject to the payer through ${m} (2 hops)`,
+          evidence: [hashscanTx(viaTx), hashscanTx(t)],
+        };
+      }
+    }
+  }
+  if (truncated) return { id: "C4", status: "unknown", reason: "too many outgoing transfers to follow them all", evidence: [] };
+  const open = tsCmp(windowEnd, opt.now) > 0 ? "; the window is still open, a later round trip revokes the receipt" : "";
+  return { id: "C4", status: "pass", reason: `no money back from the subject to the payer within 2 hops${open}`, evidence: [] };
 }
 
 async function checkPayment(ledger: Ledger, input: VerifyInput, payment: string, opt: CheckOptions): Promise<PaymentResult> {

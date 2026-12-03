@@ -20,7 +20,17 @@ export class FakeLedger implements Ledger {
     ];
     if (feePayer !== from) transfers.push({ account: feePayer, amount: -fee });
     for (const a of [from, to]) if (!this.created.has(a)) this.created.set(a, `${at - 1}.0`);
-    this.txs.push({ id: mirrorTxId(id), consensus: `${at}.${String(this.seq).padStart(9, "0")}`, result: opts.result ?? "SUCCESS", name: "CRYPTOTRANSFER", transfers });
+    this.txs.push({ id: mirrorTxId(id), consensus: `${at}.${String(this.seq).padStart(9, "0")}`, result: opts.result ?? "SUCCESS", name: "CRYPTOTRANSFER", transfers, feePayer, fee });
+    return id;
+  }
+
+  /** A transfer with several senders: each [account, amount] pays into `to`. */
+  payMany(froms: [string, number][], to: string, at: number): string {
+    const id = `${froms[0][0]}@${at}.${String(++this.seq).padStart(9, "0")}`;
+    const total = froms.reduce((a, [, n]) => a + n, 0);
+    const transfers = [...froms.map(([account, n]) => ({ account, amount: -n })), { account: to, amount: total }];
+    if (!this.created.has(to)) this.created.set(to, `${at - 1}.0`);
+    this.txs.push({ id: mirrorTxId(id), consensus: `${at}.${String(this.seq).padStart(9, "0")}`, result: "SUCCESS", name: "CRYPTOTRANSFER", transfers, feePayer: froms[0][0], fee: 0 });
     return id;
   }
 

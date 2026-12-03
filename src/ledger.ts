@@ -2,7 +2,11 @@
 import { mirrorGet } from "./mirror.js";
 
 export interface Transfer { account: string; amount: number }
-export interface Tx { id: string; consensus: string; result: string; name: string; transfers: Transfer[] }
+export interface Tx {
+  id: string; consensus: string; result: string; name: string; transfers: Transfer[];
+  /** Account that paid the network fee (the transaction id's account) and the fee it was charged. */
+  feePayer: string; fee: number;
+}
 export interface AccountKey { type: string; key: string }
 
 export interface Ledger {
@@ -32,10 +36,13 @@ export function tsCmp(a: string, b: string): number {
   return x === y ? 0 : x < y ? -1 : 1;
 }
 
-interface MirrorTx { transaction_id: string; consensus_timestamp: string; result: string; name: string; transfers?: Transfer[] }
+interface MirrorTx { transaction_id: string; consensus_timestamp: string; result: string; name: string; transfers?: Transfer[]; charged_tx_fee?: number }
 
 function toTx(t: MirrorTx): Tx {
-  return { id: t.transaction_id, consensus: t.consensus_timestamp, result: t.result, name: t.name, transfers: t.transfers ?? [] };
+  return {
+    id: t.transaction_id, consensus: t.consensus_timestamp, result: t.result, name: t.name, transfers: t.transfers ?? [],
+    feePayer: t.transaction_id.split("-")[0], fee: t.charged_tx_fee ?? 0,
+  };
 }
 
 export class MirrorLedger implements Ledger {
