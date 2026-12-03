@@ -1,4 +1,9 @@
 node_modules/
 .env
+# keys never live in the repo
 *.key
 .secrets/
+.keys/
+keys/
+*-key.json
+*.secret.json
