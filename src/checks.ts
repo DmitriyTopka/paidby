@@ -195,7 +195,7 @@ async function checkPayment(ledger: Ledger, input: VerifyInput, payment: string,
 
   const ours = [subject, payer].filter((a) => opt.ownAccounts.has(a));
   out.checks.push(ours.length
-    ? { id: "C6", status: "fail", reason: `${ours.join(" and ")} belongs to PaidBy itself`, evidence: [] }
+    ? { id: "C6", status: "fail", reason: `${ours.join(" and ")} ${ours.length > 1 ? "belong" : "belongs"} to PaidBy itself`, evidence: [] }
     : { id: "C6", status: "pass", reason: "neither account belongs to PaidBy", evidence: [] });
   return out;
 }
