@@ -25,7 +25,7 @@ One figure a judge can recompute without our code:
 - Command: `npm run headline` (written after start, prints N, K, the interval, and the mirror node query used). Output is committed with its date.
 - If K is 0 or tiny, we say so: "we checked N, found no self-funding on Hedera testnet; on Base, 84.98% of settlements were fictitious or internal to a linked cluster (21.20 + 63.78, arXiv:2607.12575)". The two numbers use different methods and we never present them as one.
 
-[ГИПОТЕЗА] N may be small on testnet. If N is under 30, the README says the interval is wide and shows it.
+(Assumption) N may be small on testnet. If N is under 30, the README says the interval is wide and shows it.
 
 ## Actors
 
@@ -87,7 +87,7 @@ PaidBy-specific values (receipt topic, sequence number, receipt hash, verified r
 - Fee per verification at least 5 times the median inference cost of one verification.
 - Before running inference, PaidBy checks that fee minus expected cost is positive; otherwise it answers with a template reason and no LLM call.
 - Ledger topic: one message per income or cost line. The live page shows totals.
-- PaidBy buys its inference from x402 sellers on Hedera testnet where possible (list in SELLERS_2411.md); otherwise a direct API call, logged as a cost.
+- PaidBy buys its inference from x402 sellers on Hedera testnet where possible (our pre-start list of x402 sellers); otherwise a direct API call, logged as a cost.
 
 ## Live page (what a judge does in 5 minutes)
 
@@ -113,7 +113,7 @@ TypeScript, Node. x402 v2 server and client with the Hedera scheme, Blocky402 fa
 | 03.12 19:00-23:00 | repo, spec and prompts in it, x402 `/verify` answers 402 and settles one payment on testnet |
 | 04.12 by 19:00 | checks C1-C6 on mirror node, receipt in HCS, ledger in HCS |
 | 05.12 by 13:00 | ENS subname with records on Sepolia, resolver demo agent, live page. Freeze if the full path does not run: drop the inference cost check to a fixed ledger line |
-| 05.12 evening | video recorded by Dima in his own voice, target 3:30-4:00 (ETHGlobal allows 2-4 minutes and no synthetic voice; Hedera allows up to 5). Organizer rules from info/details: intro under 20 s, product in action, cut waiting, slides at most 4 bullets, at least 720p, no speed-up, no music with captions instead of voice, no phone recording |
+| 05.12 evening | video recorded by the author in his own voice, target 3:30-4:00 (ETHGlobal allows 2-4 minutes and no synthetic voice; Hedera allows up to 5). Organizer rules from info/details: intro under 20 s, product in action, cut waiting, slides at most 4 bullets, at least 720p, no speed-up, no music with captions instead of voice, no phone recording |
 | 06.12 by 12:00 | README, AI_USAGE, FEEDBACK, draft submission. Final by 19:00 |
 
 ## Checks before start (no code, done by hand before 03.12 19:00 Kyiv)
@@ -125,6 +125,6 @@ TypeScript, Node. x402 v2 server and client with the Hedera scheme, Blocky402 fa
 
 ## Open questions
 
-- Is `paidby.eth` free on Sepolia ENSv2 [НЕ ЗНАЮ]. Backup name chosen at start.
+- `paidby.eth` was free on Sepolia (ENS registry owner 0x0, checked 03.12 before start). Whether the ENSv2 beta registry shares that namespace is checked at the ENS step.
 - How many hops for C3 keep the mirror node calls under the rate limit [..].
-- Will other teams pay at all [ГИПОТЕЗА]. Fallback in VERDICT.md: ENS track first, honest ledger with outside revenue 0.
+- Will other teams pay at all (assumption, unknown). Fallback: ENS track first, honest ledger with outside revenue 0.
