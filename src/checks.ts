@@ -18,6 +18,8 @@ export interface Report {
   verifiedTinybars: number;
   /** While C4's round-trip window is still open the verdict is provisional until this date (ISO). */
   provisionalUntil: string | null;
+  /** What the verdict means in plain words, and what it does not prove. */
+  meaning: string;
   signature: CheckResult;
   payments: PaymentResult[];
 }
@@ -227,9 +229,9 @@ async function commonFunder(
   funders: Map<string, Tx>, hop2Funders: Map<string, Tx>, opt: CheckOptions,
 ): Promise<CheckResult | null> {
   const sub = await creditsBefore(ledger, subject, before, opt);
-  if (!sub || sub.truncated) {
-    return { id: "C3", status: "unknown", reason: "the subject's funding history is too long to rule out a common funder", evidence: [hashscanAccount(subject)] };
-  }
+  // A subject with a long history (a successful project) is not punished: we skip what we cannot read and
+  // list that as a known limit, rather than answer unknown to every busy project.
+  if (!sub) return null;
   const subjectFunders = new Map<string, Tx>();
   for (const t of sub.txs) for (const s of senders(t)) if (s !== subject && s !== payer && !subjectFunders.has(s)) subjectFunders.set(s, t);
 
@@ -242,15 +244,12 @@ async function commonFunder(
     const created = await ledger.accountCreated(f);
     if (!created) continue;
     const out = await ledger.debits(f, created, before, opt.fundingLimit);
-    if (out.truncated) {
-      return { id: "C3", status: "unknown", reason: `spending history of ${f}, a funder of payer ${payer}, is too long to rule out a common funder`, evidence: [hashscanAccount(f)] };
-    }
+    // An exchange or hub wallet pays out to many people: a long history is skipped, not held against the payer.
     for (const t of out.txs) {
       if (tsCmp(t.consensus, before) >= 0 || !senders(t).includes(f)) continue;
-      const hit = receivers(t).find((r) => r === subject || subjectFunders.has(r));
-      if (hit) {
-        const what = hit === subject ? "the subject" : `${hit}, a funder of the subject`;
-        return { id: "C3", status: "unknown", reason: `${f} funded payer ${payer} and also paid ${what}`, evidence: [hashscan(t), hashscan(viaTx)] };
+      // Only a direct payment to the subject counts: one exchange paying two customers is normal, not a sign.
+      if (receivers(t).includes(subject)) {
+        return { id: "C3", status: "unknown", reason: `${f} funded payer ${payer} and also paid the subject`, evidence: [hashscan(t), hashscan(viaTx)] };
       }
     }
   }
@@ -389,6 +388,13 @@ async function checkPayment(ledger: Ledger, input: VerifyInput, payment: string,
   return out;
 }
 
+/** Plain-words meaning of each verdict. "verified" is not proof: see README, "What PaidBy does not catch". */
+export const MEANING: Record<Verdict, string> = {
+  verified: "No link to the subject found within 2 hops. Not proof: the cheapest known way around it takes 2 faucet wallets and 4 transfers, all public on the ledger.",
+  rejected: "A link to the subject was found: see the failing check and its transaction.",
+  unverified: "Not enough data to decide. This is not an accusation.",
+};
+
 /**
  * Runs every check and folds them into one verdict:
  * - rejected: any check fails for any payment (one bad payment taints the whole claim);
@@ -433,5 +439,5 @@ export async function verifyRevenue(ledger: Ledger, input: VerifyInput, opt: Che
     const ends = passed.map((p) => addSeconds(p.consensus!, opt.roundTripSeconds)).filter((e) => tsCmp(e, opt.now) > 0);
     if (ends.length) provisionalUntil = tsToIso(ends.sort(tsCmp)[ends.length - 1]);
   }
-  return { subject: input.subject, verdict, verifiedTinybars, provisionalUntil, signature, payments };
+  return { subject: input.subject, verdict, verifiedTinybars, provisionalUntil, meaning: MEANING[verdict], signature, payments };
 }

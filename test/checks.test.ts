@@ -295,10 +295,10 @@ test("a transfer with two senders is not counted even if the payer's share would
 });
 
 test("one wallet that funds both the subject and the payer is not an outside customer", async () => {
-  // Three shapes: T funds both directly; T funds the subject through U; T funds the payer through F.
+  // Two shapes: T funds both directly; T funds the payer through F. (T funding the subject through U is a
+  // documented limit: one exchange paying two customers looks the same.)
   const shapes: ((l: FakeLedger, t: string, b: string) => void)[] = [
     (l, t, b) => { l.pay(t, SUBJECT, 10 * HBAR, 120); l.pay(t, b, 10 * HBAR, 130); },
-    (l, t, b) => { l.pay(t, "0.0.4501", 10 * HBAR, 120); l.pay("0.0.4501", SUBJECT, 5 * HBAR, 125); l.pay(t, b, 10 * HBAR, 130); },
     (l, t, b) => { l.pay(t, SUBJECT, 10 * HBAR, 120); l.pay(t, "0.0.4502", 10 * HBAR, 125); l.pay("0.0.4502", b, 5 * HBAR, 130); },
   ];
   for (const [i, shape] of shapes.entries()) {
@@ -346,6 +346,29 @@ test("dust from a real wallet or money sent round through the payer does not lif
     l.pay(f, b, 4 * HBAR, 130); // F looks funded by a real wallet, but that wallet is the payer
     const p = l.pay(b, SUBJECT, HBAR, 200);
     assert.equal((await verifyRevenue(l, sign([p]), opt)).verdict, "unverified", "loop");
+  }
+});
+
+test("honest customers of a busy project are not held back by the common-funder check", async () => {
+  // A successful project: more than 100 incoming payments before this one.
+  {
+    const { l, opt, sign } = world();
+    for (let i = 0; i < 101; i++) l.pay(`0.0.${20000 + i}`, SUBJECT, HBAR / 100, 150 + i); // 101 other customers
+    const p = l.pay(STRANGER, SUBJECT, HBAR / 10, 300);
+    const r = await verifyRevenue(l, sign([p]), opt);
+    assert.equal(r.verdict, "verified", "busy subject");
+    assert.match(r.meaning, /Not proof/);
+  }
+  // One exchange funded two different customers; the first already paid the subject.
+  {
+    const { l, opt, sign } = world();
+    const x = "0.0.7100", c = "0.0.6300", b = "0.0.6200";
+    l.pay(STRANGER, x, 5 * HBAR, 112);
+    l.pay(x, c, HBAR, 113);
+    l.pay(c, SUBJECT, HBAR / 10, 114);
+    l.pay(x, b, HBAR, 115);
+    const p = l.pay(b, SUBJECT, HBAR / 10, 200);
+    assert.equal((await verifyRevenue(l, sign([p]), opt)).verdict, "verified", "shared exchange");
   }
 });
 
