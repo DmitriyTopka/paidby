@@ -328,6 +328,27 @@ test("a faucet wallet one hop back needs independent spending too", async () => 
   assert.equal((await verifyRevenue(l, sign([p]), opt)).verdict, "verified");
 });
 
+test("dust from a real wallet or money sent round through the payer does not lift the faucet rule", async () => {
+  {
+    const { l, opt, sign } = world();
+    const f = "0.0.4700", b = "0.0.6700";
+    l.pay(FAUCET, f, 10 * HBAR, 110);
+    l.pay(f, b, 5 * HBAR, 120);
+    l.pay(STRANGER, b, 1, 125); // one tinybar from an established wallet
+    const p = l.pay(b, SUBJECT, HBAR, 200);
+    assert.equal((await verifyRevenue(l, sign([p]), opt)).verdict, "unverified", "dust");
+  }
+  {
+    const { l, opt, sign } = world();
+    const f = "0.0.4710", b = "0.0.6710";
+    l.pay(FAUCET, b, 10 * HBAR, 110);
+    l.pay(b, f, 5 * HBAR, 120);
+    l.pay(f, b, 4 * HBAR, 130); // F looks funded by a real wallet, but that wallet is the payer
+    const p = l.pay(b, SUBJECT, HBAR, 200);
+    assert.equal((await verifyRevenue(l, sign([p]), opt)).verdict, "unverified", "loop");
+  }
+});
+
 test("a cut-off spending history is unknown, not independent", async () => {
   const { l, opt, sign } = world();
   const p = l.pay(STRANGER, SUBJECT, HBAR / 10, 200);

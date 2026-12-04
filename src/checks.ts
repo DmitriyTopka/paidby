@@ -159,12 +159,14 @@ async function checkFunding(ledger: Ledger, subject: string, payer: string, befo
 
   const funders = new Map<string, Tx>();
   for (const t of hop1.txs) for (const s of senders(t)) if (s !== payer && !funders.has(s)) funders.set(s, t);
+  // Funders that put in a real amount: dust from an established wallet must not lend a faucet wallet its history.
+  const material = materialFunders(hop1.txs, payer, opt);
   if (funders.has(subject)) {
     return { id: "C3", status: "fail", reason: `payer ${payer} was funded by the subject (1 hop)`, evidence: [hashscan(funders.get(subject)!)] };
   }
   if (funders.size > opt.maxFanout) truncated = true;
   const hop2Funders = new Map<string, Tx>();
-  let systemOnly = 0; // payer funders that were themselves funded only by system accounts (the faucet)
+  let systemOnly = 0; // material payer funders that were themselves funded only by system accounts (the faucet)
   for (const [f, viaTx] of [...funders].slice(0, opt.maxFanout)) {
     const hop2 = await creditsBefore(ledger, f, before, opt);
     if (!hop2) { truncated = true; continue; }
@@ -173,9 +175,8 @@ async function checkFunding(ledger: Ledger, subject: string, payer: string, befo
     if (back) {
       return { id: "C3", status: "fail", reason: `payer ${payer} was funded by ${f}, which the subject funded (2 hops)`, evidence: [hashscan(back), hashscan(viaTx)] };
     }
-    let own = 0;
-    for (const t of hop2.txs) for (const s of senders(t)) if (s !== f) { own++; if (!hop2Funders.has(s)) hop2Funders.set(s, t); }
-    if (own === 0) systemOnly++;
+    for (const t of hop2.txs) for (const s of senders(t)) if (s !== f && s !== payer && !hop2Funders.has(s)) hop2Funders.set(s, t);
+    if (material.has(f) && materialFunders(hop2.txs, f, opt, payer).size === 0) systemOnly++; // money the payer sent round does not count
   }
   if (truncated) {
     return { id: "C3", status: "unknown", reason: `funding history of payer ${payer} is too long or too wide to walk fully (${opt.fundingLimit} transfers, ${opt.maxFanout} accounts per hop)`, evidence: [] };
@@ -186,16 +187,16 @@ async function checkFunding(ledger: Ledger, subject: string, payer: string, befo
   const common = await commonFunder(ledger, subject, payer, before, funders, hop2Funders, opt);
   if (common) return common;
 
-  if (funders.size === 0) {
+  if (material.size === 0) {
     // Funded only by system accounts (the testnet faucet is 0.0.2). That alone proves nothing: anyone can make
     // such a wallet in a minute. Require independent spending: the payer paid other accounts, not the subject
     // and not anyone the subject paid, a real amount each, before this payment.
     return independentSpending(ledger, subject, payer, before, opt);
   }
-  if (systemOnly === funders.size) {
+  if (systemOnly === material.size) {
     // Funded only through faucet wallets: one more hop costs nothing, so the same rule applies one level up.
     // Either the payer or one of its funders must show independent spending (the payer itself not counted).
-    for (const f of [...funders.keys()].slice(0, opt.maxFanout)) {
+    for (const f of material) {
       const r = await independentSpending(ledger, subject, f, before, opt, payer);
       if (r.status === "pass") return { ...r, reason: `payer ${payer} was funded by ${f}, a faucet wallet that has paid other accounts on its own` };
     }
@@ -204,6 +205,16 @@ async function checkFunding(ledger: Ledger, subject: string, payer: string, befo
     return own;
   }
   return { id: "C3", status: "pass", reason: `payer ${payer}: no link to the subject within 2 hops; funded by ${[...funders.keys()].join(", ")}`, evidence: [hashscanAccount(payer)] };
+}
+
+/** Non-system senders that, together, credited `account` at least the independence threshold. */
+function materialFunders(txs: Tx[], account: string, opt: CheckOptions, skip = ""): Set<string> {
+  const sum = new Map<string, number>();
+  for (const t of txs) {
+    const got = t.transfers.filter((x) => x.account === account && x.amount > 0).reduce((a, x) => a + x.amount, 0);
+    for (const s of senders(t)) if (s !== account && s !== skip) sum.set(s, (sum.get(s) ?? 0) + got);
+  }
+  return new Set([...sum].filter(([, v]) => v >= opt.independentMinTinybars).map(([k]) => k));
 }
 
 /**
