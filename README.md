@@ -41,10 +41,12 @@ Each failing check links the transaction it found. The fee for that check: [Hash
 3. PaidBy checks the input. Bad input gets `400`, and because the answer is an error, x402 cancels the settlement: nothing is charged.
 4. PaidBy runs C1-C6 on the mirror node and answers `200` with the verdict; Blocky402 settles the fee and pays the network fee. If the mirror node is down the answer is `502`, nothing is charged, and the same request can be retried.
 
+**One wallet funding both sides is not a customer either.** If a wallet funded the payer (1 or 2 hops back) and also paid the subject or one of the subject's own funders, C3 is `unknown`. An investor can do that honestly, so it is not `rejected`, but it does not prove outside revenue. The same goes for a payer whose funders were themselves faucet wallets: then the payer or one of those funders must show the spending above.
+
 ## Known limits
 
 - A team can still fake revenue with more effort: launder through more than 2 hops, wait out the 30-day window, make several faucet wallets that pay each other first, or settle with a friend off-chain. PaidBy makes faking cost more and leaves a public trail; it does not make it impossible.
-- Very active accounts (more than 100 transactions in the walked range, or more than 10 counterparties per hop) get `unknown` rather than a guess.
+- Very active accounts (more than 100 transactions in the walked range, or more than 10 counterparties per hop) get `unknown` rather than a guess. A payer funded by an exchange wallet will usually land here.
 - Only accounts with a single ECDSA or ED25519 key can sign the consent; others get `unknown` for C5.
 - Testnet only.
 

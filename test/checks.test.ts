@@ -294,6 +294,40 @@ test("a transfer with two senders is not counted even if the payer's share would
   assert.equal((await verifyRevenue(l, sign([p]), opt)).verdict, "unverified");
 });
 
+test("one wallet that funds both the subject and the payer is not an outside customer", async () => {
+  // Three shapes: T funds both directly; T funds the subject through U; T funds the payer through F.
+  const shapes: ((l: FakeLedger, t: string, b: string) => void)[] = [
+    (l, t, b) => { l.pay(t, SUBJECT, 10 * HBAR, 120); l.pay(t, b, 10 * HBAR, 130); },
+    (l, t, b) => { l.pay(t, "0.0.4501", 10 * HBAR, 120); l.pay("0.0.4501", SUBJECT, 5 * HBAR, 125); l.pay(t, b, 10 * HBAR, 130); },
+    (l, t, b) => { l.pay(t, SUBJECT, 10 * HBAR, 120); l.pay(t, "0.0.4502", 10 * HBAR, 125); l.pay("0.0.4502", b, 5 * HBAR, 130); },
+  ];
+  for (const [i, shape] of shapes.entries()) {
+    const { l, opt, sign } = world();
+    const t = "0.0.4500", b = "0.0.6500";
+    l.pay(STRANGER, t, HBAR, 115); // T looks like an ordinary funded wallet
+    shape(l, t, b);
+    const p = l.pay(b, SUBJECT, 5 * HBAR, 200);
+    const r = await verifyRevenue(l, sign([p]), opt);
+    assert.equal(r.verdict, "unverified", `shape ${i}`);
+    assert.equal(status(r, "C3"), "unknown", `shape ${i}`);
+  }
+});
+
+test("a faucet wallet one hop back needs independent spending too", async () => {
+  const { l, opt, sign } = world();
+  const f = "0.0.4600", b = "0.0.6600";
+  l.pay(FAUCET, f, 10 * HBAR, 110);
+  l.pay(f, b, 5 * HBAR, 120);
+  const p = l.pay(b, SUBJECT, HBAR, 200);
+  assert.equal((await verifyRevenue(l, sign([p]), opt)).verdict, "unverified");
+  // Once that funder has paid two other accounts on its own, the payer passes.
+  l.pay(f, "0.0.8040", HBAR / 5, 130);
+  // The payer itself does not count as one of the funder's other recipients.
+  assert.equal((await verifyRevenue(l, sign([p]), opt)).verdict, "unverified");
+  l.pay(f, "0.0.8041", HBAR / 5, 140);
+  assert.equal((await verifyRevenue(l, sign([p]), opt)).verdict, "verified");
+});
+
 test("a cut-off spending history is unknown, not independent", async () => {
   const { l, opt, sign } = world();
   const p = l.pay(STRANGER, SUBJECT, HBAR / 10, 200);

@@ -163,6 +163,8 @@ async function checkFunding(ledger: Ledger, subject: string, payer: string, befo
     return { id: "C3", status: "fail", reason: `payer ${payer} was funded by the subject (1 hop)`, evidence: [hashscan(funders.get(subject)!)] };
   }
   if (funders.size > opt.maxFanout) truncated = true;
+  const hop2Funders = new Map<string, Tx>();
+  let systemOnly = 0; // payer funders that were themselves funded only by system accounts (the faucet)
   for (const [f, viaTx] of [...funders].slice(0, opt.maxFanout)) {
     const hop2 = await creditsBefore(ledger, f, before, opt);
     if (!hop2) { truncated = true; continue; }
@@ -171,10 +173,18 @@ async function checkFunding(ledger: Ledger, subject: string, payer: string, befo
     if (back) {
       return { id: "C3", status: "fail", reason: `payer ${payer} was funded by ${f}, which the subject funded (2 hops)`, evidence: [hashscan(back), hashscan(viaTx)] };
     }
+    let own = 0;
+    for (const t of hop2.txs) for (const s of senders(t)) if (s !== f) { own++; if (!hop2Funders.has(s)) hop2Funders.set(s, t); }
+    if (own === 0) systemOnly++;
   }
   if (truncated) {
     return { id: "C3", status: "unknown", reason: `funding history of payer ${payer} is too long or too wide to walk fully (${opt.fundingLimit} transfers, ${opt.maxFanout} accounts per hop)`, evidence: [] };
   }
+
+  // A common funder: one wallet that funded both the payer's side and the subject's side is the cheapest way
+  // for a team to pay itself, so it is not proof of an outside customer.
+  const common = await commonFunder(ledger, subject, payer, before, funders, hop2Funders, opt);
+  if (common) return common;
 
   if (funders.size === 0) {
     // Funded only by system accounts (the testnet faucet is 0.0.2). That alone proves nothing: anyone can make
@@ -182,10 +192,61 @@ async function checkFunding(ledger: Ledger, subject: string, payer: string, befo
     // and not anyone the subject paid, a real amount each, before this payment.
     return independentSpending(ledger, subject, payer, before, opt);
   }
+  if (systemOnly === funders.size) {
+    // Funded only through faucet wallets: one more hop costs nothing, so the same rule applies one level up.
+    // Either the payer or one of its funders must show independent spending (the payer itself not counted).
+    for (const f of [...funders.keys()].slice(0, opt.maxFanout)) {
+      const r = await independentSpending(ledger, subject, f, before, opt, payer);
+      if (r.status === "pass") return { ...r, reason: `payer ${payer} was funded by ${f}, a faucet wallet that has paid other accounts on its own` };
+    }
+    const own = await independentSpending(ledger, subject, payer, before, opt);
+    if (own.status !== "pass") return { ...own, reason: `payer ${payer} was funded only through faucet wallets, and neither it nor its funders have paid ${opt.independentRecipients} other accounts on their own` };
+    return own;
+  }
   return { id: "C3", status: "pass", reason: `payer ${payer}: no link to the subject within 2 hops; funded by ${[...funders.keys()].join(", ")}`, evidence: [hashscanAccount(payer)] };
 }
 
-async function independentSpending(ledger: Ledger, subject: string, payer: string, before: string, opt: CheckOptions): Promise<CheckResult> {
+/**
+ * Did one wallet fund both sides? Looks for: a payer funder (1 hop) that paid the subject or one of the
+ * subject's own funders, and a payer funder at 2 hops that also funded the subject directly. Unknown, not
+ * fail: an investor may fund both honestly, but it does not prove an outside customer either.
+ */
+async function commonFunder(
+  ledger: Ledger, subject: string, payer: string, before: string,
+  funders: Map<string, Tx>, hop2Funders: Map<string, Tx>, opt: CheckOptions,
+): Promise<CheckResult | null> {
+  const sub = await creditsBefore(ledger, subject, before, opt);
+  if (!sub || sub.truncated) {
+    return { id: "C3", status: "unknown", reason: "the subject's funding history is too long to rule out a common funder", evidence: [hashscanAccount(subject)] };
+  }
+  const subjectFunders = new Map<string, Tx>();
+  for (const t of sub.txs) for (const s of senders(t)) if (s !== subject && s !== payer && !subjectFunders.has(s)) subjectFunders.set(s, t);
+
+  for (const [g, t] of hop2Funders) {
+    if (g !== payer && subjectFunders.has(g)) {
+      return { id: "C3", status: "unknown", reason: `${g} funded both the subject and a funder of payer ${payer}`, evidence: [hashscan(subjectFunders.get(g)!), hashscan(t)] };
+    }
+  }
+  for (const [f, viaTx] of [...funders].slice(0, opt.maxFanout)) {
+    const created = await ledger.accountCreated(f);
+    if (!created) continue;
+    const out = await ledger.debits(f, created, before, opt.fundingLimit);
+    if (out.truncated) {
+      return { id: "C3", status: "unknown", reason: `spending history of ${f}, a funder of payer ${payer}, is too long to rule out a common funder`, evidence: [hashscanAccount(f)] };
+    }
+    for (const t of out.txs) {
+      if (tsCmp(t.consensus, before) >= 0 || !senders(t).includes(f)) continue;
+      const hit = receivers(t).find((r) => r === subject || subjectFunders.has(r));
+      if (hit) {
+        const what = hit === subject ? "the subject" : `${hit}, a funder of the subject`;
+        return { id: "C3", status: "unknown", reason: `${f} funded payer ${payer} and also paid ${what}`, evidence: [hashscan(t), hashscan(viaTx)] };
+      }
+    }
+  }
+  return null;
+}
+
+async function independentSpending(ledger: Ledger, subject: string, payer: string, before: string, opt: CheckOptions, exclude = ""): Promise<CheckResult> {
   const created = (await ledger.accountCreated(payer))!;
   const spent = await ledger.debits(payer, created, before, opt.fundingLimit);
   const subjectCreated = await ledger.accountCreated(subject);
@@ -209,7 +270,7 @@ async function independentSpending(ledger: Ledger, subject: string, payer: strin
     if (from.length !== 1 || from[0] !== payer) continue;
     for (const x of t.transfers) {
       if (x.amount < opt.independentMinTinybars || isSystem(x.account)) continue;
-      if (x.account === payer || x.account === subject || subjectPaid.has(x.account)) continue;
+      if (x.account === payer || x.account === exclude || x.account === subject || subjectPaid.has(x.account)) continue;
       if (!recipients.has(x.account)) recipients.set(x.account, t);
     }
   }
