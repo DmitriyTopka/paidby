@@ -28,7 +28,7 @@ Every sender of a payment is a payer and is checked. `verified` needs every chec
 
 | Answer | Means | Does not mean |
 |---|---|---|
-| `rejected` | a link to the subject was found; the failing check links the transaction | |
+| `rejected` | a check failed: a link to the subject, a payment or signature that is not valid, or one of PaidBy's own accounts; the failing check says which | |
 | `verified` | no link to the subject found within 2 hops | proof of an outside customer: see the table below |
 | `unverified` | not enough data to decide | an accusation |
 
@@ -60,9 +60,10 @@ On testnet almost every wallet is funded by the same faucet, so the transfer gra
 | Two faucet wallets in a chain before the payer (faucet, G, F, payer) | 3 extra transfers |
 | The payer pays two fresh team wallets 0.1 HBAR each first, to pass the spending rule | 2 transfers, 0.2 test HBAR |
 | One team wallet 2 hops behind both sides (T to U to subject, T to F to payer) | 4 transfers |
-| One team wallet that funds the subject through a middle wallet and the payer directly | 3 transfers |
+| One team wallet that funds the subject through a middle wallet and the payer directly, and pays one more wallet | 4 transfers |
 | A faucet wallet gets a real-looking amount in a transfer that also has another sender | 1 transfer with a co-sender |
 | The subject gets more than 100 incoming transfers first, so its funders are not read | 100+ transfers |
+| The payer's funder makes more than 100 payouts first, so its payment to the subject is not read | 100+ transfers |
 | Launder through more than 2 hops, wait out the 30-day window, or settle off-chain | time or trust |
 
 ## Known limits

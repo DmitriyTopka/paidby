@@ -390,8 +390,8 @@ async function checkPayment(ledger: Ledger, input: VerifyInput, payment: string,
 
 /** Plain-words meaning of each verdict. "verified" is not proof: see README, "What PaidBy does not catch". */
 export const MEANING: Record<Verdict, string> = {
-  verified: "No link to the subject found within 2 hops. Not proof: the cheapest known way around it takes 2 faucet wallets and 4 transfers, all public on the ledger.",
-  rejected: "A link to the subject was found: see the failing check and its transaction.",
+  verified: "No link to the subject found within 2 hops. Not proof: the cheapest known way around it takes 2 extra transfers, and every step stays public on the ledger.",
+  rejected: "A check failed: a link to the subject was found, the payment or signature is not valid, or an account is PaidBy's own. See the failing check.",
   unverified: "Not enough data to decide. This is not an accusation.",
 };
 
