@@ -202,16 +202,15 @@ async function independentSpending(ledger: Ledger, subject: string, payer: strin
   }
   const recipients = new Map<string, Tx>();
   for (const t of spent.txs) {
-    if (tsCmp(t.consensus, before) >= 0 || !senders(t).includes(payer)) continue;
-    // Count only value the payer itself put in: its own HBAR debit must cover the threshold for each
-    // recipient counted from this transaction, so someone else's money cannot make it look independent.
-    let budget = -(t.transfers.find((x) => x.account === payer)?.amount ?? 0);
+    if (tsCmp(t.consensus, before) >= 0) continue;
+    // Count only transfers the payer paid alone (fee-only payers aside, see senders()). Then every recipient's
+    // money is the payer's own; with a co-sender nobody can tell whose money reached whom.
+    const from = senders(t);
+    if (from.length !== 1 || from[0] !== payer) continue;
     for (const x of t.transfers) {
       if (x.amount < opt.independentMinTinybars || isSystem(x.account)) continue;
-      if (x.account === payer || x.account === subject || subjectPaid.has(x.account) || recipients.has(x.account)) continue;
-      if (budget < opt.independentMinTinybars) break;
-      budget -= opt.independentMinTinybars;
-      recipients.set(x.account, t);
+      if (x.account === payer || x.account === subject || subjectPaid.has(x.account)) continue;
+      if (!recipients.has(x.account)) recipients.set(x.account, t);
     }
   }
   if (recipients.size >= opt.independentRecipients) {

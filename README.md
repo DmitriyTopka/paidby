@@ -20,7 +20,7 @@ Built during ETHGlobal Agentic Markets (from 03.12.2026 19:00 Kyiv). The spec is
 
 Every sender of a payment is a payer and is checked. `verified` needs every check to pass for at least one payment and nothing to fail anywhere; one bad payment makes the whole claim `rejected`.
 
-**A wallet from the faucet is not a customer.** Anyone can make one in a minute and pay themselves. A payer funded only by the faucet (or other system accounts) must have paid at least two other accounts 0.1 HBAR or more each, with its own money, not the subject and not anyone the subject paid. Otherwise the answer is `unverified`.
+**A wallet from the faucet is not a customer.** Anyone can make one in a minute and pay themselves. A payer funded only by the faucet (or other system accounts) must have paid at least two other accounts 0.1 HBAR or more each, in transfers where it was the only sender, not the subject and not anyone the subject paid. Otherwise the answer is `unverified`.
 
 **Fresh payments are provisional.** Money can still go back within 30 days, so a `verified` answer carries `provisionalUntil`. Run `/verify` again after that date for the final answer.
 

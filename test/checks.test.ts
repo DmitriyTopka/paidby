@@ -265,6 +265,35 @@ test("independent spending counts only the payer's own money", async () => {
   assert.equal((await verifyRevenue(l, sign([p]), opt)).verdict, "unverified");
 });
 
+test("a co-sender's money cannot make the payer look independent", async () => {
+  const { l, opt, sign } = world();
+  const sock = "0.0.6300", friend = "0.0.6302";
+  l.pay(FAUCET, sock, HBAR * 2, 140);
+  l.pay(SUBJECT, friend, HBAR / 5, 130);
+  // The sock sends 1 HBAR to the subject's friend; in the same transfer a stranger pays two other accounts.
+  // The sock's debit is large, but none of its own money reaches the two recipients.
+  l.txs.push({
+    id: "0.0.6300-150-000000888", consensus: "150.000000888", result: "SUCCESS", name: "CRYPTOTRANSFER",
+    transfers: [{ account: sock, amount: -HBAR }, { account: friend, amount: HBAR }, { account: "0.0.6301", amount: -(HBAR * 2) / 5 }, { account: "0.0.8020", amount: HBAR / 5 }, { account: "0.0.8021", amount: HBAR / 5 }],
+    tokenTransfers: [], feePayer: sock, fee: 0,
+  });
+  const p = l.pay(sock, SUBJECT, HBAR / 10, 200);
+  assert.equal((await verifyRevenue(l, sign([p]), opt)).verdict, "unverified");
+});
+
+test("a transfer with two senders is not counted even if the payer's share would cover it", async () => {
+  const { l, opt, sign } = world();
+  const sock = "0.0.6400";
+  l.pay(FAUCET, sock, HBAR, 140);
+  l.txs.push({
+    id: "0.0.6400-150-000000999", consensus: "150.000000999", result: "SUCCESS", name: "CRYPTOTRANSFER",
+    transfers: [{ account: sock, amount: -HBAR / 5 }, { account: "0.0.6401", amount: -HBAR / 5 }, { account: "0.0.8030", amount: HBAR / 5 }, { account: "0.0.8031", amount: HBAR / 5 }],
+    tokenTransfers: [], feePayer: sock, fee: 0,
+  });
+  const p = l.pay(sock, SUBJECT, HBAR / 10, 200);
+  assert.equal((await verifyRevenue(l, sign([p]), opt)).verdict, "unverified");
+});
+
 test("a cut-off spending history is unknown, not independent", async () => {
   const { l, opt, sign } = world();
   const p = l.pay(STRANGER, SUBJECT, HBAR / 10, 200);
