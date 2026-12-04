@@ -92,6 +92,10 @@ npm test                                                # offline tests for ever
 
 `pay-demo` never pays more than 0.2 HBAR per call and exits non-zero if any step fails.
 
+## Author's note
+
+I'm Dmytro. I run testnet nodes and build bots for small shops. PaidBy started from a simple question: how do you know an agent's revenue is real and not money it sent to itself? AI wrote most of the code under my direction. I set the rules, checked the results and decided what to cut.
+
 ## History
 
 The first commit (21:55 Kyiv, 03.12) holds the work from 21:46 to 21:55: about 140 lines of our code, the spec, and a generated `package-lock.json` that makes up most of its size. From then on each step is its own commit. The spec was written before the start; see [AI_USAGE.md](AI_USAGE.md).
