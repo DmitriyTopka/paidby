@@ -178,7 +178,9 @@ app.post("/verify", async (req, res) => {
         receipt = posted;
         let sub = "";
         try { sub = subnameFor(input.subject); } catch { /* an account id ENS cannot label, e.g. 0.0.0 */ }
-        if (ensPublish && sub) {
+        // Only a request the subject signed (C5 pass) may update the subject's ENS name; otherwise anyone could pay to
+        // overwrite a good verdict with a rejection. The HCS receipt is written either way.
+        if (ensPublish && sub && report.signature.status === "pass") {
           // Pending: published in the background from the receipt on the mirror node; never delays this answer.
           receipt = { ...posted, ens: sub };
           const ref = { topic: posted.topic, sequence: posted.sequence };

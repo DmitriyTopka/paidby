@@ -184,3 +184,9 @@ test("ens: readTexts fails closed on an RPC error and keeps the RPC URL out of t
   const unset = { getEnsText: async ({ key }: { key: string }) => (key === "url" ? "u" : null) } as unknown as PublicClient;
   assert.deepEqual(await readTexts("paidby.eth", ["url", "hedera.topic"], unset), { url: "u", "hedera.topic": "" });
 });
+
+test("ens: a receipt whose request the subject did not sign (C5 fail) is reported and never counts", () => {
+  const unsigned = decodeReceipt(ref, msg({ ...receiptJson, signature: "fail" }));
+  const p = findMismatches(NAME, recordsFromReceipt(unsigned), unsigned, PARENT_RECORDS, "paidby.eth");
+  assert.match(p.join("\n"), /not signed by the subject/);
+});

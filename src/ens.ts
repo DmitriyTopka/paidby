@@ -175,6 +175,8 @@ export function receiptOrigin(onChain: OnChainReceipt, pinned: { account: string
 export function findMismatches(name: string, records: Records, onChain: OnChainReceipt, parentRecords: Records, parent = ENS_PARENT): string[] {
   const out: string[] = [];
   try { out.push(...receiptOrigin(onChain, pinnedFromParent(parentRecords, parent), parent)); } catch (e) { out.push((e as Error).message); }
+  // A name may only carry receipts of requests the subject signed (C5 pass).
+  if (onChain.receipt.signature !== "pass") out.push(`the receipt's request was not signed by the subject (C5 ${String(onChain.receipt.signature)})`);
   const want = recordsFromReceipt(onChain);
   for (const k of RECORD_KEYS) {
     if ((records[k] ?? "") !== want[k]) out.push(`${k}: ENS has "${records[k] ?? ""}", receipt says "${want[k]}"`);
@@ -343,6 +345,8 @@ export async function publishReceipt(
     // Subnames live as long as the parent. PaidBy keeps ownership: the records are its attestation, not the agent's.
     await send(`create ${name}`, { address: subregistry, abi: ensAbi.userRegistry, functionName: "register", args: [label, wallet.account.address, zeroAddress, resolver, SUBNAME_ROLES, parentExpiry], account: wallet.account, chain: wallet.chain });
   }
+  // Only receipts of requests the subject signed (C5 pass) may change the subject's name.
+  if (onChain.receipt.signature !== "pass") throw new Error(`${formatReceiptRef(ref)}: the subject did not sign this request (C5 ${String(onChain.receipt.signature)}), so it does not update ${name}`);
   const want = recordsFromReceipt(onChain);
   const calls = setTextCalls(name, want, exists ? await readTexts(name, RECORD_KEYS, pub) : {});
   if (calls.length) await send(`set ${name} records`, { address: resolver, abi: ensAbi.resolver, functionName: "multicall", args: [calls], account: wallet.account, chain: wallet.chain });
