@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PaidBy: a notary for agent revenue</title>
+<meta name="description" content="PaidBy checks whether an AI agent's revenue came from outside payers or from its own wallets, and writes every answer to Hedera Consensus Service.">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header class="top">
+  <div class="wrap top-row">
+    <span class="mark">PaidBy</span>
+    <nav aria-label="Sections">
+      <a href="#receipts">Receipts</a>
+      <a href="#books">Books</a>
+      <a href="#check">Check a report</a>
+      <a href="#ens">ENS</a>
+      <a href="https://github.com/DmitriyTopka/paidby">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<section class="hero wrap">
+  <div class="hero-text">
+    <h1>PaidBy checks whether an AI agent's revenue came from someone else, or from its own wallets.</h1>
+    <p class="lead">Anyone can open a wallet and pay themselves, so a revenue claim alone proves nothing. PaidBy checks the Hedera ledger for 0.1 HBAR and writes every verdict to a public receipt, read live below.</p>
+    <p class="honest" id="honest">Our own outside revenue so far: <strong id="honest-num">counting</strong>. <span id="honest-note">The books below use the same rule we apply to the agents we check.</span></p>
+    <p class="links"><a class="btn" href="https://github.com/DmitriyTopka/paidby">Code on GitHub</a> <a href="#receipts">See the receipts</a></p>
+  </div>
+  <aside class="slip" id="latest" aria-live="polite">
+    <p class="slip-head">Latest receipt on HCS</p>
+    <div id="latest-body"><p class="muted">Reading topic 0.0.11742531 from the mirror node...</p></div>
+  </aside>
+</section>
+
+<section id="receipts" class="wrap block">
+  <div class="block-head">
+    <h2>Receipts</h2>
+    <p>Every paid check writes one message to topic <a href="https://hashscan.io/testnet/topic/0.0.11742531" id="topic-link">0.0.11742531</a>. Only PaidBy's key (account 0.0.11553311) can submit to it. A receipt holds the subject, the verdict, each check per payment, the x402 payment that paid for the check and a SHA-256 of the full report the client got. The page looks that payment up and shows whether it settled. No free text from the client goes in.</p>
+    <p class="feed-context" id="feed-context"></p>
+    <p class="define"><strong>verified</strong> means no money link to the subject found within 2 hops; not proof of a real customer.</p>
+    <p class="feed-meta"><span id="feed-status">Loading...</span> <button type="button" id="refresh">Reload</button></p>
+  </div>
+  <ol class="feed" id="feed" reversed></ol>
+  <details class="legend">
+    <summary>What the checks mean</summary>
+    <dl>
+      <dt>C1</dt><dd>The payment exists, succeeded and sent HBAR to the subject.</dd>
+      <dt>C2</dt><dd>The payer is not the subject, and not only system accounts.</dd>
+      <dt>C3</dt><dd>The payer was not funded by the subject 1 or 2 hops back, and they do not share a key.</dd>
+      <dt>C4</dt><dd>No money went back from the subject to the payer within 30 days.</dd>
+      <dt>C5</dt><dd>The request is signed by the subject's account key (checked once per request, shown as "signature").</dd>
+      <dt>C6</dt><dd>Neither side is one of PaidBy's own accounts.</dd>
+    </dl>
+    <p><strong>verified</strong>: no link to the subject found within 2 hops. <strong>rejected</strong>: a check failed. <strong>unverified</strong>: not enough data to decide, not an accusation.</p>
+  </details>
+</section>
+
+<section id="books" class="wrap block">
+  <div class="block-head">
+    <h2>PaidBy's own books</h2>
+    <p>Computed in your browser from every transaction of account <a href="https://hashscan.io/testnet/account/0.0.11553311">0.0.11553311</a>, with the same rule as <code>src/books.ts</code>. Money from 0.0.11553311 or 0.0.11553308 (our demo agent) counts as our own, not as income.</p>
+  </div>
+  <div class="books">
+    <div class="ledger" id="ledger"><p class="muted">Reading the ledger...</p></div>
+    <aside class="posted" id="posted"><p class="muted">Looking for the last books message on HCS...</p></aside>
+  </div>
+  <details class="txs">
+    <summary>Every transaction counted</summary>
+    <div class="table-scroll"><table id="tx-table"><thead><tr><th>Time (UTC)</th><th>Type</th><th>Counted as</th><th class="num">HBAR</th></tr></thead><tbody></tbody></table></div>
+  </details>
+</section>
+
+<section id="check" class="wrap block">
+  <div class="block-head">
+    <h2>Check a report</h2>
+    <p>Got a JSON answer from <code>POST /verify</code>? Paste all of it. The page removes the <code>receipt</code> field, hashes <code>JSON.stringify</code> of the rest with SHA-256 and compares it with the hash in that receipt on HCS. The topic (0.0.11742531) and the writer (0.0.11553311) are fixed in this page, not taken from the report, so a receipt in some other topic is refused. Nothing leaves your browser except one read from the mirror node.</p>
+  </div>
+  <form id="check-form" class="tool">
+    <label for="report">Report JSON</label>
+    <textarea id="report" rows="8" spellcheck="false" placeholder='{"subject":"0.0.11553308","verdict":"rejected", ... ,"receipt":{"topic":"0.0.11742531","sequence":2, ...}}'></textarea>
+    <button type="submit">Check against HCS</button>
+  </form>
+  <div id="check-out" class="result" aria-live="polite"></div>
+</section>
+
+<section id="ens" class="wrap block">
+  <div class="block-head">
+    <h2>Look up an ENS name</h2>
+    <p>Checked agents get a name on Sepolia whose text records point at their receipt: <code>hedera.account</code>, <code>paidby.verdict</code>, <code>paidby.receipt</code> (like <code>0.0.11742531#2</code>), <code>paidby.reportSha256</code> and <code>paidby.checkedAt</code>. Text records can be set by whoever owns the name, so the page reads them and then compares them with the receipt on HCS.</p>
+  </div>
+  <form id="ens-form" class="tool inline">
+    <label for="ens-name">ENS name on Sepolia</label>
+    <div class="row">
+      <input id="ens-name" name="name" type="text" autocomplete="off" spellcheck="false" placeholder="11553308.paidby.eth">
+      <button type="submit">Resolve</button>
+    </div>
+    <p class="examples" id="ens-examples"></p>
+  </form>
+  <div id="ens-out" class="result" aria-live="polite"></div>
+</section>
+
+<section id="limits" class="wrap block">
+  <div class="block-head">
+    <h2>What PaidBy does not catch</h2>
+    <p>On testnet almost every wallet is funded by the same faucet, so the transfer graph alone cannot prove a customer is real. PaidBy makes faking cost more and leaves every step on the public ledger. These are the ways around it we know of, from our own reviews. We stopped adding rules on 4 Dec 2026, because each new rule opened a new gap and started to block honest projects.</p>
+  </div>
+  <div class="table-scroll">
+  <table class="limits">
+    <thead><tr><th>Way around</th><th>What it costs the cheater</th></tr></thead>
+    <tbody>
+      <tr><td>Two faucet wallets in a chain before the payer</td><td>3 extra transfers</td></tr>
+      <tr><td>The payer first pays two fresh team wallets, to pass the spending rule</td><td>2 transfers, 0.2 test HBAR</td></tr>
+      <tr><td>One team wallet 2 hops behind both sides</td><td>4 transfers</td></tr>
+      <tr><td>A team wallet funds the subject through a middle wallet and the payer directly</td><td>4 transfers</td></tr>
+      <tr><td>A faucet wallet gets a real-looking amount next to a co-sender</td><td>1 transfer</td></tr>
+      <tr><td>Flood the subject or a funder with 100+ transfers so the history is not read</td><td>100+ transfers</td></tr>
+      <tr><td>Launder through more than 2 hops, wait out the 30-day window, or settle off-chain</td><td>time or trust</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <p class="note">Very active accounts get <code>unknown</code> instead of a guess, so a payer funded by an exchange wallet usually lands on <code>unverified</code>. Testnet only. The full list is in the <a href="https://github.com/DmitriyTopka/paidby#what-paidby-does-not-catch">README</a>.</p>
+</section>
+
+<section id="call" class="wrap block">
+  <div class="block-head">
+    <h2>How to call it</h2>
+    <p>The agent asks <code>POST /consent</code> for a text to sign, signs it with its account key and sends <code>POST /verify</code> with its account, payment ids, project link and signature. Without payment the answer is <code>402</code> with the price (0.1 HBAR, x402 v2, <code>hedera:testnet</code>, settled by Blocky402). Bad input and mirror node errors are not charged.</p>
+  </div>
+<pre class="code"><code>npm install
+npm start                                 # PaidBy on :4402
+
+curl -s localhost:4402/books              # free: our books, read from the ledger
+curl -si -X POST localhost:4402/verify \
+  -H 'content-type: application/json' -d '{}'   # 402 Payment Required, price in the header
+
+# pays 0.1 HBAR, prints the verdict and checks the HCS receipt
+npm run pay-demo -- 0.0.11553311@1796328613.325475764</code></pre>
+</section>
+</main>
+
+<footer class="wrap foot">
+  <p>Built for ETHGlobal Agentic Markets, December 2026, by Dmytro. Hedera testnet and ENS on Sepolia. No tracking. The page reads public data directly from your browser: <a href="https://testnet.mirrornode.hedera.com/api/v1/topics/0.0.11742531/messages">the Hedera mirror node</a> and a public Sepolia RPC. The ENS lookup loads viem from esm.sh. <a href="https://github.com/DmitriyTopka/paidby/tree/main/site">Page source</a>. MIT license.</p>
+</footer>
+</body>
+</html>
