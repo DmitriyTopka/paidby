@@ -81,6 +81,7 @@ On testnet almost every wallet is funded by the same faucet, so the transfer gra
 - The receipt is written just before x402 settles the fee. If settlement then fails, the receipt stays; its `paidWith` id shows on the mirror node whether the fee arrived, and the page marks it.
 - The books read successful transactions only; fees of failed transactions are not counted.
 - A consent signature has no nonce or expiry. Anyone who saw one can pay to run the same signed check again; the checks run fresh, so the answer is current, but the subject's ENS name then shows that older set of payments. A signed issued-at time is the fix we would add next.
+- An Idempotency-Key replay is not bound to the payer: whoever sends the same key and the exact same body, the subject's signature included, gets the stored answer without paying. That answer is built from public ledger data and its receipt is already public on HCS, so the free copy reveals nothing new; binding replays to the payer is the fix if that changes.
 - The paid endpoint runs on our machine behind a temporary Cloudflare tunnel; it is up only while that machine is on. The live page and every receipt, book entry and ENS record are public and stay up.
 
 ## Run it yourself
