@@ -4,7 +4,7 @@ A notary for agent revenue. An agent pays PaidBy over x402, PaidBy checks on the
 
 **Live page:** https://dmitriytopka.github.io/paidby/ (receipts, PaidBy's books, report check and ENS lookup, all read in the browser from public data).
 
-**Paid endpoint:** read it from the `paidby.api` text record of [paidby.eth](https://sepolia.app.ens.domains/paidby.eth) on Sepolia. `PAIDBY_URL=ens npm run pay-demo -- <payment id>` does exactly that. During the event the endpoint runs on our machine behind a Cloudflare quick tunnel, so its address changes on restart; we update the record only after the new address answers `/health` as PaidBy's account and topic.
+**Paid endpoint:** read it from the `paidby.api` text record of [paidby.eth](https://sepolia.app.ens.domains/paidby.eth) on Sepolia. `PAIDBY_URL=ens npm run pay-demo -- <payment id>` does exactly that. PaidBy is also listed in the [HOL agent registry](https://hol.org/registry/agent/uaid:aid:3BMnAyZzukxsmh9zcDCAaimuH3JQvZSjsTGTjnAMD8yHRpLwCx8ds3r95mxM3naNXQ) as an x402 agent with this endpoint (`npm run hol-register`). During the event the endpoint runs on our machine behind a Cloudflare quick tunnel, so its address changes on restart; we update the record only after the new address answers `/health` as PaidBy's account and topic.
 
 Built during ETHGlobal Agentic Markets (from 03.12.2026 19:00 Kyiv). The spec is in [specs/SPEC.md](specs/SPEC.md).
 

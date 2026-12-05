@@ -10,7 +10,8 @@
     "books": "tsx scripts/books.ts",
     "ens-setup": "tsx scripts/ens-setup.ts",
     "ens-publish": "tsx scripts/ens-publish.ts",
-    "ens-check": "tsx scripts/ens-check.ts"
+    "ens-check": "tsx scripts/ens-check.ts",
+    "hol-register": "tsx scripts/hol-register.ts"
   },
   "license": "MIT",
   "type": "module",
