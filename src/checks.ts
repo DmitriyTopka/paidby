@@ -24,7 +24,11 @@ export interface Report {
   payments: PaymentResult[];
 }
 
-export interface VerifyInput { subject: string; payments: string[]; project: string; signature: string }
+export interface VerifyInput {
+  subject: string; payments: string[]; project: string; signature: string;
+  /** Optional ENS name the subject claims; when present it is part of the signed consent. */
+  name?: string;
+}
 
 export interface CheckOptions {
   ownAccounts: Set<string>;
@@ -86,7 +90,10 @@ export function receivers(tx: Tx): string[] {
 
 /** The exact text the subject signs with its account key (check C5). */
 export function consentMessage(input: Omit<VerifyInput, "signature">): string {
-  return ["PaidBy verify v1", `subject:${input.subject}`, `payments:${[...input.payments].sort().join(",")}`, `project:${input.project}`].join("\n");
+  const lines = ["PaidBy verify v1", `subject:${input.subject}`, `payments:${[...input.payments].sort().join(",")}`, `project:${input.project}`];
+  // The subject signs its ENS name too, so nobody else can pair a name of theirs with the subject's report.
+  if (input.name !== undefined) lines.push(`name:${input.name}`);
+  return lines.join("\n");
 }
 
 const hashscan = (t: Tx) => `https://hashscan.io/testnet/transaction/${t.consensus}`;

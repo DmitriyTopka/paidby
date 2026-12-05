@@ -36,8 +36,12 @@ const client = x402Client.fromConfig({
 
 // Check C5: the subject signs the consent text with its own account key.
 const privateKey = PrivateKey.fromStringECDSA(k.key);
-const signature = Buffer.from(privateKey.sign(Buffer.from(consentMessage({ subject, payments, project }), "utf8"))).toString("hex");
-const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ subject, payments, project, signature }) };
+// Optional ENS name of the subject (AGENT_NAME=11553308.paidby.eth): its hedera.account must be the subject, and the
+// name is part of the signed consent.
+const name = process.env.AGENT_NAME;
+const named = name ? { name } : {};
+const signature = Buffer.from(privateKey.sign(Buffer.from(consentMessage({ subject, payments, project, ...named }), "utf8"))).toString("hex");
+const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ subject, payments, project, signature, ...named }) };
 
 const unpaid = await fetch(url, init);
 console.log("without payment:", unpaid.status);

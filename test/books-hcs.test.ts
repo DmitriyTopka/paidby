@@ -97,3 +97,10 @@ test("receipt check: matches, edited report, foreign writer, missing message", a
   assert.match(String(await checkReceipt({ ...got, receipt: { topic: "0.0.666", sequence: 1 } }, async () => msg, pin)), /not PaidBy's/);
   assert.match(String(await checkReceipt(got, async () => ({ ...msg, message: Buffer.from("not json").toString("base64") }), pin)), /not PaidBy JSON/);
 });
+
+test("consent: without a name the text is unchanged, with a name the name is signed", async () => {
+  const { consentMessage } = await import("../src/checks.js");
+  const base = { subject: "0.0.5002", payments: ["0.0.1@1.2"], project: "https://x" };
+  assert.equal(consentMessage(base), "PaidBy verify v1\nsubject:0.0.5002\npayments:0.0.1@1.2\nproject:https://x");
+  assert.equal(consentMessage({ ...base, name: "agent.eth" }), consentMessage(base) + "\nname:agent.eth");
+});

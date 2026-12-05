@@ -1,13 +1,17 @@
 # PaidBy
 
-**Goal:** a notary for agent revenue. An agent pays PaidBy over x402, PaidBy checks on the Hedera mirror node that the money the agent earned came from someone else, writes a receipt to Hedera Consensus Service and gives the agent an ENS name that carries the proof.
+A notary for agent revenue. An agent pays PaidBy over x402, PaidBy checks on the Hedera mirror node that the money the agent earned came from someone else, writes a receipt to Hedera Consensus Service and gives the agent an ENS name that carries the verdict.
+
+**Live page:** https://dmitriytopka.github.io/paidby/ (receipts, PaidBy's books, report check and ENS lookup, all read in the browser from public data).
 
 Built during ETHGlobal Agentic Markets (from 03.12.2026 19:00 Kyiv). The spec is in [specs/SPEC.md](specs/SPEC.md).
 
-## Works now / by 06.12
+## What works
 
-- **Now:** `POST /verify` is a paid endpoint (0.1 HBAR over x402, settled by Blocky402 on Hedera testnet). After payment it runs checks C1-C6 on the mirror node and returns a verdict, `verified`, `unverified` or `rejected`, with a reason for every check and HashScan links where a check found something to point at. One payment buys one verification; a reused payment gets `409` and is not charged.
-- **By 06.12:** receipts and PaidBy's own books in HCS, `name.paidby.eth` on Sepolia, a live page.
+- `POST /verify` is a paid endpoint (0.1 HBAR over x402, settled by Blocky402 on Hedera testnet). After payment it runs checks C1-C6 on the mirror node and returns a verdict, `verified`, `unverified` or `rejected`, with a reason for every check and HashScan links where a check found something to point at. One payment buys one verification; a reused payment gets `409` and is not charged.
+- **Receipts on HCS.** Every paid check writes one message to topic [0.0.11742531](https://hashscan.io/testnet/topic/0.0.11742531): subject, verdict, each check's result, the id of the payment that paid for it (`paidWith`) and the SHA-256 of the exact response the client got. Only PaidBy's key can write there. `pay-demo` reads the receipt back and checks the hash; the page does the same for a pasted report.
+- **PaidBy's own books.** `GET /books` and `npm run books` compute income and costs from the ledger, not from our own notes: income from outside payers, income from our own accounts, HCS costs, other costs. `npm run books -- --post` writes a snapshot to the same topic. Today the honest numbers are 0 HBAR from outside payers; every receipt so far is a self-test of our demo agent, and every one is `rejected`, as it should be.
+- **ENS on Sepolia.** [paidby.eth](https://sepolia.app.ens.domains/paidby.eth) carries PaidBy's Hedera account and topic as text records. After each receipt the server publishes `<account>.paidby.eth` (for example [11553308.paidby.eth](https://sepolia.app.ens.domains/11553308.paidby.eth)) with the verdict, the receipt reference, the report hash and the time, all taken from the receipt on HCS. A client can also send its own ENS name with `/verify`: its `hedera.account` record must match the subject, or the request is refused before payment. `npm run ens-check -- <name>` reads a name and checks it against the receipt, with the topic and writer taken from paidby.eth.
 
 | Check | Fails when |
 |---|---|
@@ -49,7 +53,8 @@ Each failing check links the transaction it found. The fee for that check: [Hash
 1. The subject agent asks `POST /consent` for the exact text to sign, signs it with its account key, and sends `POST /verify` with its account, the payment ids, its project link and the signature.
 2. Without a payment PaidBy answers `402 Payment Required` with the price in HBAR (x402 v2, `hedera:testnet`). The client signs the payment and sends the request again.
 3. PaidBy checks the input. Bad input gets `400`, and because the answer is an error, x402 cancels the settlement: nothing is charged.
-4. PaidBy runs C1-C6 on the mirror node and answers `200` with the verdict; Blocky402 settles the fee and pays the network fee. If the mirror node is down the answer is `502`, nothing is charged, and the same request can be retried.
+4. PaidBy runs C1-C6 on the mirror node and answers `200` with the verdict and its HCS receipt; Blocky402 settles the fee and pays the network fee. If the mirror node is down the answer is `502`, nothing is charged, and the same request can be retried.
+5. In the background PaidBy publishes the verdict to `<account>.paidby.eth` on Sepolia.
 
 ## What PaidBy does not catch
 
@@ -70,7 +75,10 @@ On testnet almost every wallet is funded by the same faucet, so the transfer gra
 
 - Very active accounts (more than 100 transactions in the walked range, or more than 10 counterparties per hop) get `unknown` rather than a guess. A payer funded by an exchange wallet will usually land here.
 - Only accounts with a single ECDSA or ED25519 key can sign the consent; others get `unknown` for C5.
-- Testnet only.
+- Testnet only, and Sepolia for ENS.
+- The receipt is written just before x402 settles the fee. If settlement then fails, the receipt stays; its `paidWith` id shows on the mirror node whether the fee arrived, and the page marks it.
+- The books read successful transactions only; fees of failed transactions are not counted.
+- The paid endpoint runs on our machine for the demo; the live page and every receipt, book entry and ENS record are public.
 
 ## Run it yourself
 
@@ -87,6 +95,8 @@ npm install
 npm start                                   # PaidBy on :4402
 npm run pay-demo -- 0.0.11553311@1796328613.325475764   # payments to your subject; prints the verdict
 REPLAY_CHECK=1 npm run pay-demo -- <payment id>         # also resends the same payment, expects 409
+npm run books                                           # PaidBy's books from the ledger (--post writes them to HCS)
+npm run ens-check -- 11553308.paidby.eth                # ENS records against the HCS receipt
 npm test                                                # offline tests for every check
 ```
 
