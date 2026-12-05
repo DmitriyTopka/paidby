@@ -1,6 +1,6 @@
 # Prompts and plans
 
-How the work is split: Dima writes the spec and decides; an AI assistant (Claude Code) writes most of the code from it; independent AI reviewers check each step before the next one starts. Every prompt that drives a step is kept here.
+How the work is split: Dima decides; an AI assistant (Claude Code) writes the spec, the code and the docs; independent AI reviewers check each step before the next one starts. Details per file: [AI_USAGE.md](../AI_USAGE.md). Every prompt that drives a step is kept here.
 
 | File | Step |
 |---|---|
