@@ -6,7 +6,8 @@
     "start": "tsx src/server.ts",
     "pay-demo": "tsx scripts/pay-demo.ts",
     "typecheck": "tsc",
-    "test": "node --import tsx --test test/*.test.ts"
+    "test": "node --import tsx --test test/*.test.ts",
+    "books": "tsx scripts/books.ts"
   },
   "license": "MIT",
   "type": "module",

@@ -3,16 +3,28 @@ import express from "express";
 import { paymentMiddleware } from "@x402/express";
 import { x402ResourceServer, HTTPFacilitatorClient } from "@x402/core/server";
 import { ExactHederaScheme } from "@x402/hedera/exact/server";
-import { FACILITATOR, FEE_TINYBARS, NETWORK, PORT, loadAddress, ownAccountAddresses } from "./config.js";
+import { FACILITATOR, FEE_TINYBARS, NETWORK, PORT, loadAddress, loadKey, ownAccountAddresses } from "./config.js";
 import { accountIdByEvm } from "./mirror.js";
 import { ReplayGuard, paymentKey } from "./replay.js";
 import { MirrorLedger, mirrorTxId } from "./ledger.js";
 import { consentMessage, DEFAULT_OPTIONS, verifyRevenue, type VerifyInput } from "./checks.js";
+import { buildReceipt, hashscanTopic, openNotary, type Notary } from "./hcs.js";
+import { readBooks } from "./books.js";
 
 const paidbyAccount = await accountIdByEvm(loadAddress("service"));
 // Check C6: accounts that belong to PaidBy never count as outside revenue.
 const ownAccounts = new Set<string>([paidbyAccount, ...(process.env.PAIDBY_OWN_ACCOUNTS ?? "").split(",").filter(Boolean)]);
 for (const evm of ownAccountAddresses()) ownAccounts.add(await accountIdByEvm(evm));
+
+// Receipts go to PaidBy's HCS topic. If the topic cannot be opened the service still answers, and each
+// report says that no receipt was written.
+let notary: Notary | null = null;
+try {
+  notary = await openNotary(paidbyAccount, loadKey("service").key, process.env.PAIDBY_TOPIC_FILE ?? "data/topic.txt");
+  console.log(`receipts topic ${notary.topic}`);
+} catch (e) {
+  console.error(`no HCS receipts: ${(e as Error).message.slice(0, 200)}`);
+}
 
 const x402 = new x402ResourceServer(new HTTPFacilitatorClient({ url: FACILITATOR }));
 x402.register("hedera:*", new ExactHederaScheme());
@@ -23,7 +35,19 @@ app.use(express.json());
 const replay = new ReplayGuard(process.env.PAIDBY_REPLAY_FILE ?? "data/used-payments.txt");
 
 app.get("/health", (_req, res) => {
-  res.json({ ok: true, service: "paidby", account: paidbyAccount, network: NETWORK, feeTinybars: FEE_TINYBARS });
+  res.json({
+    ok: true, service: "paidby", account: paidbyAccount, network: NETWORK, feeTinybars: FEE_TINYBARS,
+    receiptsTopic: notary?.topic ?? null, receiptsLink: notary ? hashscanTopic(notary.topic) : null,
+  });
+});
+
+// PaidBy's own books, computed from the ledger on every call. Free, so anyone can check our numbers.
+app.get("/books", async (_req, res) => {
+  try {
+    res.json(await readBooks(new MirrorLedger(), paidbyAccount, ownAccounts, `${Math.floor(Date.now() / 1000)}.0`));
+  } catch (e) {
+    res.status(502).json({ error: "mirror node unavailable", detail: String((e as Error).message).slice(0, 200) });
+  }
 });
 
 app.use(
@@ -102,7 +126,18 @@ app.post("/verify", async (req, res) => {
       ownAccounts,
       now: `${Math.floor(Date.now() / 1000)}.0`,
     });
-    res.json({ ...report, paidTo: paidbyAccount, feeTinybars: FEE_TINYBARS, mirrorCalls: ledger.calls, checkedAt: new Date().toISOString() });
+    const checkedAt = new Date().toISOString();
+    const body = { ...report, paidTo: paidbyAccount, feeTinybars: FEE_TINYBARS, mirrorCalls: ledger.calls, checkedAt };
+    // The verdict is final before the receipt is written; a failed HCS write does not undo a paid answer.
+    let receipt: object = { error: "receipts are off on this server" };
+    if (notary) {
+      try {
+        receipt = await notary.post(buildReceipt({ report, feeTinybars: FEE_TINYBARS, checkedAt, body }));
+      } catch (e) {
+        receipt = { error: `receipt not written: ${String((e as Error).message).slice(0, 200)}` };
+      }
+    }
+    res.json({ ...body, receipt });
   } catch (e) {
     // The mirror node failed: no verdict, and a 502 makes x402 cancel the settlement. The payment was not
     // charged, so release it and let the client retry with the same one.

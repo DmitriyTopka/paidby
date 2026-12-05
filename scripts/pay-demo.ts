@@ -10,6 +10,7 @@ import { PrivateKey } from "@hiero-ledger/sdk";
 import { NETWORK, PORT, loadKey } from "../src/config.js";
 import { accountIdByEvm, mirrorGet } from "../src/mirror.js";
 import { consentMessage } from "../src/checks.js";
+import { checkReceipt } from "../src/hcs.js";
 
 // Hard cap the demo client will ever pay for one call: 0.2 HBAR. Not tied to the server's price on purpose.
 const MAX_TINYBARS = "20000000";
@@ -59,6 +60,15 @@ if (!h) fail("no settlement header in the response");
 const s = decodePaymentResponseHeader(h) as { transaction: string; payer: string; success: boolean };
 console.log("settlement:", JSON.stringify(s));
 if (!s.success) fail("facilitator reported success=false");
+
+// The receipt in PaidBy's HCS topic must hash to exactly the report we got.
+const report = JSON.parse(text) as { paidTo: string } & Record<string, unknown>;
+for (let i = 0; ; i++) {
+  await new Promise((r) => setTimeout(r, 3000));
+  const problem = await checkReceipt(report, (p) => mirrorGet(p), report.paidTo);
+  if (!problem) { console.log("receipt: matches the report", JSON.stringify(report.receipt)); break; }
+  if (i >= 9 || !problem.includes("not on the mirror node")) fail(`receipt: ${problem}`);
+}
 
 if (process.env.REPLAY_CHECK) {
   if (!paymentHeader) fail("did not capture the payment header");
