@@ -41,10 +41,15 @@ app.get("/health", (_req, res) => {
   });
 });
 
-// PaidBy's own books, computed from the ledger on every call. Free, so anyone can check our numbers.
+// PaidBy's own books, computed from the ledger. Free, so anyone can check our numbers; cached for a minute so
+// the endpoint cannot be used to flood the public mirror node.
+let booksCache: { at: number; value: unknown } | null = null;
 app.get("/books", async (_req, res) => {
   try {
-    res.json(await readBooks(new MirrorLedger(), paidbyAccount, ownAccounts, `${Math.floor(Date.now() / 1000)}.0`));
+    if (!booksCache || Date.now() - booksCache.at > 60_000) {
+      booksCache = { at: Date.now(), value: await readBooks(new MirrorLedger(), paidbyAccount, ownAccounts, `${Math.floor(Date.now() / 1000)}.0`) };
+    }
+    res.json(booksCache.value);
   } catch (e) {
     res.status(502).json({ error: "mirror node unavailable", detail: String((e as Error).message).slice(0, 200) });
   }
@@ -132,7 +137,7 @@ app.post("/verify", async (req, res) => {
     let receipt: object = { error: "receipts are off on this server" };
     if (notary) {
       try {
-        receipt = await notary.post(buildReceipt({ report, feeTinybars: FEE_TINYBARS, checkedAt, body }));
+        receipt = await notary.post(buildReceipt({ report, feeTinybars: FEE_TINYBARS, checkedAt, body, paidWith: key }));
       } catch (e) {
         receipt = { error: `receipt not written: ${String((e as Error).message).slice(0, 200)}` };
       }

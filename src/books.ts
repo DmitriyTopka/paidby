@@ -9,15 +9,20 @@ export interface Books {
   /** All amounts in tinybars. */
   incomeOutside: number;
   incomeOwn: number;
+  /** Credits with no ordinary sender, e.g. staking rewards from 0.0.800. */
+  incomeOther: number;
   /** Fees for HCS receipts (topic creation and messages). */
   costHcs: number;
   /** Everything else that left the account: transfers out and their fees. */
   costOther: number;
-  profitOutside: number;
+  /** Outside income minus every cost (HCS and other). Costs include receipts for our own demo checks. */
+  netOutside: number;
   outsidePayers: string[];
   transactions: number;
   /** The ledger had more history than one read covers; totals then cover only what was read. */
   truncated: boolean;
+  /** Only successful transactions are read; fees of failed ones are not counted. */
+  note: string;
 }
 
 // Node, fee and reward accounts (0.0.3, 0.0.98, 0.0.800, ...) are not counterparties.
@@ -29,8 +34,8 @@ const HCS = new Set(["CONSENSUSSUBMITMESSAGE", "CONSENSUSCREATETOPIC", "CONSENSU
 export function booksFrom(account: string, txs: Tx[], own: Set<string>, from: string, to: string, truncated: boolean): Books {
   const seen = new Set<string>();
   const b: Books = {
-    account, from, to, incomeOutside: 0, incomeOwn: 0, costHcs: 0, costOther: 0, profitOutside: 0,
-    outsidePayers: [], transactions: 0, truncated,
+    account, from, to, incomeOutside: 0, incomeOwn: 0, incomeOther: 0, costHcs: 0, costOther: 0, netOutside: 0,
+    outsidePayers: [], transactions: 0, truncated, note: "successful transactions only; fees of failed transactions are not counted",
   };
   const payers = new Set<string>();
   for (const t of [...txs].sort((x, y) => tsCmp(x.consensus, y.consensus))) {
@@ -44,12 +49,13 @@ export function booksFrom(account: string, txs: Tx[], own: Set<string>, from: st
       // The payer is whoever sent the most in this transaction (a facilitator may also chip in the fee).
       const senders = t.transfers.filter((x) => x.amount < 0 && x.account !== account && !isSystem(x.account));
       const payer = senders.sort((x, y) => x.amount - y.amount)[0]?.account;
-      if (payer && !own.has(payer)) { b.incomeOutside += net; payers.add(payer); } else b.incomeOwn += net;
+      if (!payer) b.incomeOther += net;
+      else if (!own.has(payer)) { b.incomeOutside += net; payers.add(payer); } else b.incomeOwn += net;
     } else if (HCS.has(t.name)) b.costHcs += -net;
     else b.costOther += -net;
   }
   b.outsidePayers = [...payers];
-  b.profitOutside = b.incomeOutside - b.costHcs;
+  b.netOutside = b.incomeOutside - b.costHcs - b.costOther;
   return b;
 }
 

@@ -7,7 +7,8 @@ import { readBooks } from "../src/books.js";
 import { openNotary } from "../src/hcs.js";
 
 const account = await accountIdByEvm(loadKey("service").evm);
-const own = new Set<string>([account]);
+// Same own-account list as the server (C6): the key files on this machine plus PAIDBY_OWN_ACCOUNTS.
+const own = new Set<string>([account, ...(process.env.PAIDBY_OWN_ACCOUNTS ?? "").split(",").filter(Boolean)]);
 for (const evm of ownAccountAddresses()) own.add(await accountIdByEvm(evm));
 const books = await readBooks(new MirrorLedger(), account, own, `${Math.floor(Date.now() / 1000)}.0`);
 console.log(JSON.stringify(books, null, 2));
