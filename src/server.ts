@@ -205,6 +205,8 @@ app.post("/verify", async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
-  console.log(`paidby on :${PORT}, account ${paidbyAccount}, fee ${FEE_TINYBARS} tinybars`);
+// HOST=127.0.0.1 behind a reverse proxy, so the plain-http port is not reachable from outside.
+const HOST = process.env.HOST ?? "0.0.0.0";
+app.listen(PORT, HOST, () => {
+  console.log(`paidby on ${HOST}:${PORT}, account ${paidbyAccount}, fee ${FEE_TINYBARS} tinybars`);
 });

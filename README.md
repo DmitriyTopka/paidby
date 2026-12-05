@@ -4,7 +4,7 @@ A notary for agent revenue. An agent pays PaidBy over x402, PaidBy checks on the
 
 **Live page:** https://dmitriytopka.github.io/paidby/ (receipts, PaidBy's books, report check and ENS lookup, all read in the browser from public data).
 
-**Paid endpoint:** read it from the `paidby.api` text record of [paidby.eth](https://sepolia.app.ens.domains/paidby.eth) on Sepolia. `PAIDBY_URL=ens npm run pay-demo -- <payment id>` does exactly that. PaidBy is also listed in the [HOL agent registry](https://hol.org/registry/agent/uaid:aid:3BMnAyZzukxsmh9zcDCAaimuH3JQvZSjsTGTjnAMD8yHRpLwCx8ds3r95mxM3naNXQ) as an x402 agent with this endpoint (`npm run hol-register`). During the event the endpoint runs on our machine behind a Cloudflare quick tunnel, so its address changes on restart; we update the record only after the new address answers `/health` as PaidBy's account and topic.
+**Paid endpoint:** read it from the `paidby.api` text record of [paidby.eth](https://sepolia.app.ens.domains/paidby.eth) on Sepolia. `PAIDBY_URL=ens npm run pay-demo -- <payment id>` does exactly that. PaidBy is also listed in the [HOL agent registry](https://hol.org/registry/agent/uaid:aid:3BMnAyZzukxsmh9zcDCAaimuH3JQvZSjsTGTjnAMD8yHRpLwCx8ds3r95mxM3naNXQ) as an x402 agent with this endpoint (`npm run hol-register`). The endpoint now lives at `https://paidby.2-27-41-223.sslip.io/verify`; the HOL entry still carries the older tunnel address (see Known limits). We change the ENS record only after a new address answers `/health` as PaidBy's account and topic.
 
 Built during ETHGlobal Agentic Markets (from 03.12.2026 19:00 Kyiv). The spec is in [specs/SPEC.md](specs/SPEC.md).
 
@@ -82,7 +82,7 @@ On testnet almost every wallet is funded by the same faucet, so the transfer gra
 - The books read successful transactions only; fees of failed transactions are not counted.
 - A consent signature has no nonce or expiry. Anyone who saw one can pay to run the same signed check again; the checks run fresh, so the answer is current, but the subject's ENS name then shows that older set of payments. A signed issued-at time is the fix we would add next.
 - An Idempotency-Key replay is not bound to the payer: whoever sends the same key and the exact same body, the subject's signature included, gets the stored answer without paying. That answer is built from public ledger data and its receipt is already public on HCS, so the free copy reveals nothing new; binding replays to the payer is the fix if that changes.
-- The paid endpoint runs on our machine behind a temporary Cloudflare tunnel; it is up only while that machine is on. The live page and every receipt, book entry and ENS record are public and stay up.
+- The paid endpoint runs as one process on a single small VPS (systemd, Caddy for HTTPS on an sslip.io name, a public health check every 5 minutes that restarts it after two misses). There is no second instance: the replay and idempotency stores are local to that process. The HOL registry entry still shows the earlier tunnel address, because our update of that entry was refused by HOL (`uaid_invariant_violation`, the field derived from the endpoint host is locked); paidby.eth always has the current one.
 
 ## Run it yourself
 
