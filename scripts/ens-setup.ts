@@ -97,6 +97,15 @@ const want: Record<string, string> = {
   "hedera.account": await accountIdByEvm(loadAddress("service")),
   "hedera.topic": topic,
 };
+// paidby.api: where agents call PaidBy. Only written after the URL answers /health as this PaidBy account,
+// so the record never points at something else.
+const api = process.env.PAIDBY_API_URL;
+if (api) {
+  const base = api.replace(/\/+$/, "");
+  const h = (await fetch(`${base}/health`).then((r) => r.json()).catch(() => null)) as { account?: string; receiptsTopic?: string } | null;
+  if (!h || h.account !== want["hedera.account"] || h.receiptsTopic !== topic) throw new Error(`${base}/health does not answer as PaidBy ${want["hedera.account"]} with topic ${topic}`);
+  want["paidby.api"] = `${base}/verify`;
+}
 const current = await readTexts(ENS_PARENT, PARENT_KEYS, pub);
 const calls = setTextCalls(ENS_PARENT, want, current);
 if (calls.length) await send("set parent records", { address: resolver, abi: ensAbi.resolver, functionName: "multicall", args: [calls], account: wallet.account, chain: wallet.chain });

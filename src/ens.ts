@@ -66,7 +66,7 @@ export const SUBNAME_ROLES = (1n << 20n) | ((1n << 20n) << 128n) | (1n << 24n) |
 /** Text record keys on a subname, in the order they are written and printed. */
 export const RECORD_KEYS = ["hedera.account", "paidby.verdict", "paidby.receipt", "paidby.reportSha256", "paidby.checkedAt"] as const;
 /** Text record keys on the parent name. */
-export const PARENT_KEYS = ["url", "description", "hedera.account", "hedera.topic"] as const;
+export const PARENT_KEYS = ["url", "description", "hedera.account", "hedera.topic", "paidby.api"] as const;
 
 export type Records = Record<string, string>;
 

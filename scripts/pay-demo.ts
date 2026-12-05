@@ -7,10 +7,11 @@ import { wrapFetchWithPayment, decodePaymentResponseHeader } from "@x402/fetch";
 import { createClientHederaSigner } from "@x402/hedera";
 import { ExactHederaScheme } from "@x402/hedera/exact/client";
 import { PrivateKey } from "@hiero-ledger/sdk";
-import { NETWORK, PORT, loadKey } from "../src/config.js";
+import { ENS_PARENT, NETWORK, PORT, loadKey } from "../src/config.js";
 import { accountIdByEvm, mirrorGet } from "../src/mirror.js";
 import { consentMessage } from "../src/checks.js";
 import { checkReceipt, PAIDBY_ACCOUNT, PAIDBY_TOPIC } from "../src/hcs.js";
+import { readTexts } from "../src/ens.js";
 
 // Hard cap the demo client will ever pay for one call: 0.2 HBAR. Not tied to the server's price on purpose.
 const MAX_TINYBARS = "20000000";
@@ -23,7 +24,13 @@ function fail(msg: string): never {
 const payments = process.argv.slice(2);
 if (payments.length === 0) fail("give at least one payment tx id, e.g. npm run pay-demo -- 0.0.123@1796327334.101855094");
 
-const url = process.env.PAIDBY_URL ?? `http://localhost:${PORT}/verify`;
+// PAIDBY_URL=ens finds the endpoint the way an outside agent would: from the paidby.api record of paidby.eth.
+let url = process.env.PAIDBY_URL ?? `http://localhost:${PORT}/verify`;
+if (url === "ens") {
+  url = (await readTexts(ENS_PARENT, ["paidby.api"]))["paidby.api"] ?? "";
+  if (!/^https:\/\//.test(url)) fail(`${ENS_PARENT} has no https paidby.api record`);
+  console.log(`endpoint from ${ENS_PARENT}: ${url}`);
+}
 const project = process.env.PROJECT_URL ?? "https://github.com/DmitriyTopka/paidby";
 const k = loadKey("demo-subject");
 const subject = await accountIdByEvm(k.evm);
