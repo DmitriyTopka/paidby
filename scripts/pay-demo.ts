@@ -48,10 +48,16 @@ const privateKey = PrivateKey.fromStringECDSA(k.key);
 const name = process.env.AGENT_NAME;
 const named = name ? { name } : {};
 const signature = Buffer.from(privateKey.sign(Buffer.from(consentMessage({ subject, payments, project, ...named }), "utf8"))).toString("hex");
-const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ subject, payments, project, signature, ...named }) };
+// IDEMPOTENCY_KEY=<any id>: run twice with the same key; the second run gets the stored answer and pays nothing.
+const idem = process.env.IDEMPOTENCY_KEY;
+const init = { method: "POST", headers: { "content-type": "application/json", ...(idem ? { "idempotency-key": idem } : {}) }, body: JSON.stringify({ subject, payments, project, signature, ...named }) };
 
 const unpaid = await fetch(url, init);
 console.log("without payment:", unpaid.status);
+if (unpaid.status === 200 && unpaid.headers.get("idempotent-replayed") === "true") {
+  console.log(`same Idempotency-Key: stored answer returned, no new payment asked for\n${await unpaid.text()}`);
+  process.exit(0);
+}
 if (unpaid.status !== 402) fail(`expected 402 without payment, got ${unpaid.status}`);
 
 // Remember the signed payment header so REPLAY_CHECK can send it again.

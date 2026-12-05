@@ -7,6 +7,7 @@ import { ExactHederaScheme } from "@x402/hedera/exact/server";
 import { ENS_PARENT, FACILITATOR, FEE_TINYBARS, NETWORK, PORT, loadAddress, loadKey, ownAccountAddresses, sepoliaKeyAvailable } from "./config.js";
 import { accountIdByEvm, mirrorGet } from "./mirror.js";
 import { ReplayGuard, paymentKey } from "./replay.js";
+import { IdempotencyStore, idempotency } from "./idempotency.js";
 import { MirrorLedger, mirrorTxId } from "./ledger.js";
 import { consentMessage, DEFAULT_OPTIONS, verifyRevenue, type VerifyInput } from "./checks.js";
 import { buildReceipt, hashscanTopic, openNotary, type Notary } from "./hcs.js";
@@ -57,7 +58,7 @@ app.get("/health", (_req, res) => {
   res.json({
     ok: true, service: "paidby", account: paidbyAccount, network: NETWORK, feeTinybars: FEE_TINYBARS,
     receiptsTopic: notary?.topic ?? null, receiptsLink: notary ? hashscanTopic(notary.topic) : null,
-    ensParent: ENS_PARENT, ensSubnames: ensPublish,
+    ensParent: ENS_PARENT, ensSubnames: ensPublish, idempotency: "Idempotency-Key header on POST /verify; a retry with the same key and body is not charged again",
   });
 });
 
@@ -75,6 +76,9 @@ app.get("/books", async (_req, res) => {
   }
 });
 
+// A retry with the same Idempotency-Key and body gets the stored answer before x402 asks for a new payment.
+app.post("/verify", idempotency(new IdempotencyStore()));
+
 app.use(
   paymentMiddleware(
     {
@@ -85,7 +89,7 @@ app.use(
           payTo: paidbyAccount,
           price: { asset: "0.0.0", amount: FEE_TINYBARS },
         },
-        description: "PaidBy: verify that an agent's revenue came from outside counterparties",
+        description: "PaidBy: verify that an agent's revenue came from outside counterparties. Send an Idempotency-Key header: a retry with the same key and body returns the stored answer and is not charged again.",
       },
     },
     x402,
