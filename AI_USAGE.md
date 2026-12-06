@@ -27,6 +27,9 @@ PaidBy is a one-person entry. Dima (Dmytro Topka) works with an AI coding assist
 | `src/hcs.ts`, `src/books.ts` (HCS receipts, PaidBy's books) | AI | none |
 | `src/ens.ts`, `scripts/ens-*.ts` (ENS names on Sepolia) | AI | none |
 | `scripts/pay-demo.ts`, `scripts/books.ts`, `scripts/seed-self-funded.ts` | AI | none |
+| `src/idempotency.ts` (no second charge on a retry) | AI | approved asking Shopper to test it |
+| `scripts/hol-register.ts` (HOL registry listing) | AI | approved the listing |
+| server move to a VPS (systemd, Caddy, health check) | AI | approved the move |
 | `test/` | AI | none |
 | `site/` (the live page) | AI | none |
 | `specs/SPEC.md` | AI | approved before the start |

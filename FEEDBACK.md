@@ -18,4 +18,16 @@ Notes from building PaidBy over three days on Hedera testnet and Sepolia. Each p
 
 ## ENS
 
-See the ENS section of the README for the names and records. Feedback from wiring them up is added there as we finish it.
+PaidBy uses ENSv2 on Sepolia in two ways: `paidby.eth` carries PaidBy's own pointers (`hedera.account`, `hedera.topic`, `paidby.api`), and every agent that signed its check gets `<account number>.paidby.eth` with the verdict copied from its HCS receipt.
+
+**v1 or v2 on Sepolia.** Before the start we checked that `paidby.eth` was free against the v1 registry, and it was. Only later did we read on the deployments page that the Sepolia v1 contracts are "no longer in use" and that names now live in the ENSv2 contracts. The check was right by luck. A line at the top of the v1 section saying "for new names on Sepolia use the v2 contracts below" would have saved us the doubt.
+
+**Commit and register by hand.** We registered and wrote records with viem against the v2 ETHRegistrar, not through a library, so we rebuilt the commitment layout from the ensjs source (`makeL2Commitment`) and waited out `MIN_COMMITMENT_AGE` ourselves (`scripts/ens-setup.ts`). That was possible only because the ensjs source was there to read. A short "register a v2 name with plain contract calls" example in the docs would help teams that do not use ensjs.
+
+**Subname roles.** Creating a subregistry for `paidby.eth` and handing out subnames meant picking a role bitmap. We took the roles from the ENSv2 tutorial (SET_SUBREGISTRY, SET_RESOLVER, their admins, CAN_TRANSFER_ADMIN) and kept ownership of every subname ourselves, because the records are PaidBy's statement about the agent, not the agent's own (`src/ens.ts`). A table of "which roles for which use" would make that choice faster.
+
+**CCIP-Read on a server.** `POST /verify` accepts an ENS name from the client and reads its `hedera.account`. With CCIP-Read on, a name whose resolver points offchain would make our server fetch any URL that resolver names. We turned CCIP-Read off in the client (`sepoliaClient`), since our own names are fully onchain. It would be worth a sentence in the resolution docs: a backend that resolves names from untrusted input should think about this.
+
+**A text record as service discovery.** This turned out to be the most useful part. Agents read the paid endpoint from the `paidby.api` record, so when we moved the server from a temporary tunnel to a VPS on 05.12 we changed one record and clients that read it followed. The same day, an agent registry that stores the endpoint inside the listing would not let us change it. We only write `paidby.api` after the new address answers `/health` as PaidBy's account.
+
+**What worked well.** The Universal Resolver read custom text records with no setup, the Sepolia app shows them under "Other records" so a judge can check a subname without our code, and `npm run ens-check -- <name>` can compare a name with the HCS receipt it came from.
